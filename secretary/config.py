@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import fcntl
+import json
+from contextlib import contextmanager
+from copy import deepcopy
+from pathlib import Path
+from typing import Any, Iterator
+
+from .utils import (
+    PASSWORD_PREFIX,
+    atomic_write_text,
+    ensure_private_dir,
+    hash_password,
+    secure_chmod,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "config.json"
+LOCK_PATH = ROOT / ".config.lock"
+
+PATH_KEYS = ("watch_dir", "library_dir", "reports_dir", "models_dir", "db_path")
+
+DEFAULTS: dict[str, Any] = {
+    "watch_dir": str(ROOT / "inbox"),
+    "library_dir": str(ROOT / "library"),
+    "reports_dir": str(ROOT / "reports"),
+    "models_dir": str(ROOT / "models"),
+    "db_path": str(ROOT / "secretary.db"),
+    "language": "ru",
+    "whisper_model": "large-v3",
+    "whisper_device": "auto",
+    "whisper_compute_type": "int8_float16",
+    "diarization_enabled": False,
+    "hf_token": "",
+    "ollama_url": "http://127.0.0.1:11434",
+    "llm_model": "qwen2.5-coder:7b",
+    "embedding_model": "",
+    "llm_num_ctx": 16384,
+    "llm_timeout_seconds": 900,
+    "summary_chunk_chars": 16000,
+    "chunk_chars": 1400,
+    "chat_context_chunks": 8,
+    "report_context_chunks": 20,
+    "worker_poll_seconds": 10,
+    "file_stability_seconds": 20,
+    "extensions": [
+        ".mp4",
+        ".mkv",
+        ".mov",
+        ".avi",
+        ".webm",
+        ".wav",
+        ".mp3",
+        ".m4a",
+        ".ogg",
+        ".flac",
+    ],
+    "ui_password": "",
+}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _as_int(value: Any, key: str, minimum: int, maximum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"«{key}» должно быть целым числом") from exc
+    if number < minimum or number > maximum:
+        raise ConfigError(f"«{key}» должно быть от {minimum} до {maximum}")
+    return number
+
+
+def _as_bool(value: Any, key: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on", "да"}:
+            return True
+        if normalized in {"0", "false", "no", "off", "нет", ""}:
+            return False
+    raise ConfigError(f"«{key}» должно быть логическим значением")
+
+
+def _as_text(value: Any, key: str, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"«{key}» должно быть строкой")
+    text = value.strip()
+    if not text and not allow_empty:
+        raise ConfigError(f"«{key}» не может быть пустым")
+    return text
+
+
+def _resolve_path(value: Any, key: str) -> str:
+    text = _as_text(value, key)
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = ROOT / path
+    return str(path.resolve())
+
+
+def validate_config(config: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(config, dict):
+        raise ConfigError("Настройки должны быть JSON-объектом")
+    result = deepcopy(config)
+    for key in PATH_KEYS:
+        result[key] = _resolve_path(result.get(key), key)
+    db_path = Path(result["db_path"])
+    if db_path.exists() and db_path.is_dir():
+        raise ConfigError("«db_path» указывает на каталог, нужен файл SQLite")
+    for key in ("watch_dir", "library_dir", "reports_dir", "models_dir"):
+        path = Path(result[key])
+        if path.exists() and not path.is_dir():
+            raise ConfigError(f"«{key}» должен быть каталогом")
+
+    result["language"] = _as_text(result.get("language"), "language", allow_empty=True)
+    result["whisper_model"] = _as_text(result.get("whisper_model"), "whisper_model")
+    result["whisper_device"] = _as_text(result.get("whisper_device"), "whisper_device")
+    if result["whisper_device"] not in {"auto", "cuda", "cpu"}:
+        raise ConfigError("«whisper_device» должен быть auto, cuda или cpu")
+    result["whisper_compute_type"] = _as_text(
+        result.get("whisper_compute_type"), "whisper_compute_type"
+    )
+    result["ollama_url"] = _as_text(result.get("ollama_url"), "ollama_url").rstrip("/")
+    if not result["ollama_url"].startswith(("http://", "https://")):
+        raise ConfigError("«ollama_url» должен начинаться с http:// или https://")
+    result["llm_model"] = _as_text(result.get("llm_model"), "llm_model")
+    result["embedding_model"] = _as_text(
+        result.get("embedding_model"), "embedding_model", allow_empty=True
+    )
+    result["hf_token"] = _as_text(result.get("hf_token"), "hf_token", allow_empty=True)
+    result["ui_password"] = _as_text(
+        result.get("ui_password"), "ui_password", allow_empty=True
+    )
+    result["diarization_enabled"] = _as_bool(
+        result.get("diarization_enabled"), "diarization_enabled"
+    )
+    result["llm_num_ctx"] = _as_int(result.get("llm_num_ctx"), "llm_num_ctx", 512, 1048576)
+    result["llm_timeout_seconds"] = _as_int(
+        result.get("llm_timeout_seconds"), "llm_timeout_seconds", 10, 86400
+    )
+    result["summary_chunk_chars"] = _as_int(
+        result.get("summary_chunk_chars"), "summary_chunk_chars", 500, 200000
+    )
+    result["chunk_chars"] = _as_int(result.get("chunk_chars"), "chunk_chars", 200, 20000)
+    result["chat_context_chunks"] = _as_int(
+        result.get("chat_context_chunks"), "chat_context_chunks", 1, 200
+    )
+    result["report_context_chunks"] = _as_int(
+        result.get("report_context_chunks"), "report_context_chunks", 1, 500
+    )
+    result["worker_poll_seconds"] = _as_int(
+        result.get("worker_poll_seconds"), "worker_poll_seconds", 1, 3600
+    )
+    result["file_stability_seconds"] = _as_int(
+        result.get("file_stability_seconds"), "file_stability_seconds", 0, 3600
+    )
+
+    extensions = result.get("extensions")
+    if not isinstance(extensions, (list, tuple)) or not extensions:
+        raise ConfigError("«extensions» должен быть непустым списком")
+    normalized: list[str] = []
+    for item in extensions:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError("в «extensions» должны быть строки с расширениями")
+        value = item.strip().lower()
+        if not value.startswith("."):
+            value = "." + value
+        normalized.append(value)
+    result["extensions"] = sorted(set(normalized))
+    return result
+
+
+def load_config() -> dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        return validate_config(deepcopy(DEFAULTS))
+    secure_chmod(CONFIG_PATH, 0o600)
+    try:
+        raw = CONFIG_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"Не удалось прочитать {CONFIG_PATH}: {exc}") from exc
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(
+            f"Файл {CONFIG_PATH} повреждён. Исправьте его или восстановите из "
+            f"{CONFIG_PATH.name}.bak"
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise ConfigError(f"Файл {CONFIG_PATH} должен содержать JSON-объект")
+    return validate_config(_merge(DEFAULTS, loaded))
+
+
+def ensure_dirs(config: dict[str, Any]) -> None:
+    validated = validate_config(config)
+    watch_dir = Path(validated["watch_dir"])
+    watch_dir.mkdir(parents=True, exist_ok=True)
+    for key in ("library_dir", "reports_dir", "models_dir"):
+        ensure_private_dir(Path(validated[key]))
+    Path(validated["db_path"]).parent.mkdir(parents=True, exist_ok=True)
+    logs_dir = ensure_private_dir(ROOT / "logs")
+    for log_file in logs_dir.glob("*.log"):
+        secure_chmod(log_file, 0o600)
+
+
+@contextmanager
+def _config_lock() -> Iterator[None]:
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handle = LOCK_PATH.open("a+", encoding="utf-8")
+    secure_chmod(LOCK_PATH, 0o600)
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def save_config(updates: dict[str, Any]) -> dict[str, Any]:
+    with _config_lock():
+        current = load_config()
+        merged = validate_config(_merge(current, updates))
+        if merged["ui_password"] and not merged["ui_password"].startswith(
+            f"{PASSWORD_PREFIX}$"
+        ):
+            merged["ui_password"] = hash_password(merged["ui_password"])
+        ensure_dirs(merged)
+        if CONFIG_PATH.exists():
+            backup = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak")
+            previous = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(previous, dict):
+                for key in ("ui_password", "hf_token"):
+                    previous[key] = ""
+            atomic_write_text(
+                backup,
+                json.dumps(previous, ensure_ascii=False, indent=2) + "\n",
+                0o600,
+            )
+        atomic_write_text(
+            CONFIG_PATH,
+            json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
+            0o600,
+        )
+        return merged

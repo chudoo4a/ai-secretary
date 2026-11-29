@@ -1,0 +1,6 @@
+streamlit>=1.67,<2
+faster-whisper>=1.1,<2
+pandas>=2.2,<3
+numpy>=1.26,<3
+requests>=2.31,<3
+av>=11,<19

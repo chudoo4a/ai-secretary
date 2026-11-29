@@ -1,0 +1,1111 @@
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from secretary import db, llm, pipeline
+from secretary.config import (
+    ROOT,
+    ConfigError,
+    ensure_dirs,
+    load_config,
+    save_config,
+)
+from secretary.utils import (
+    atomic_write_text,
+    auth_fingerprint,
+    ensure_private_dir,
+    format_ts,
+    hash_password,
+    parse_date,
+    slugify,
+    status_label,
+    verify_password,
+)
+
+os.umask(0o077)
+st.set_page_config(page_title="ИИ-секретарь", layout="wide")
+
+PAGES = ["Обзор", "Очередь", "Библиотека", "Чат", "Отчёты", "Настройки"]
+
+
+def human_size(size: int | float | None) -> str:
+    if not size:
+        return "0 Б"
+    value = float(size)
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if value < 1024 or unit == "ТБ":
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} ТБ"
+
+
+def read_json(value: str | None, fallback: Any) -> Any:
+    try:
+        return json.loads(value or "")
+    except (json.JSONDecodeError, TypeError):
+        return fallback
+
+
+def clamped_int(value: Any, low: int, high: int, default: int) -> int:
+    try:
+        return min(max(int(value), low), high)
+    except (TypeError, ValueError):
+        return default
+
+
+def module_present(name: str) -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def worker_age(status: dict[str, Any]) -> float | None:
+    heartbeat = status.get("heartbeat")
+    if not heartbeat:
+        return None
+    try:
+        moment = datetime.fromisoformat(heartbeat)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return (datetime.now().astimezone() - moment).total_seconds()
+
+
+def is_worker_running(status: dict[str, Any]) -> bool:
+    age = worker_age(status)
+    return (
+        age is not None
+        and age < 30
+        and status.get("state") not in ("", "Остановлен")
+    )
+
+
+def pid_is_worker(pid: int) -> bool:
+    try:
+        parts = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return any(b"worker.py" in part for part in parts)
+
+
+def start_worker() -> tuple[bool, str]:
+    status = db.worker_status(load_config())
+    if is_worker_running(status):
+        return False, "Обработчик уже работает"
+    log_path = ROOT / "logs" / "worker.log"
+    ensure_private_dir(log_path.parent)
+    handle = log_path.open("ab", buffering=0)
+    try:
+        process = subprocess.Popen(
+            [sys.executable, str(ROOT / "worker.py")],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=handle,
+            start_new_session=True,
+        )
+    finally:
+        handle.close()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if is_worker_running(db.worker_status(load_config())):
+            return True, "Обработчик запущен"
+        if process.poll() is not None:
+            break
+        time.sleep(0.5)
+    return False, "Обработчик не запустился, смотрите logs/worker.log"
+
+
+def stop_worker() -> tuple[bool, str]:
+    status = db.worker_status(load_config())
+    pid_value = status.get("pid")
+    if not pid_value:
+        return False, "PID обработчика неизвестен"
+    try:
+        pid = int(pid_value)
+    except (TypeError, ValueError):
+        return False, "Некорректный PID обработчика"
+    if not pid_is_worker(pid):
+        return False, "Процесс обработчика не найден"
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False, "Процесс обработчика уже завершился"
+    except PermissionError:
+        return False, "Недостаточно прав для остановки обработчика"
+    except OSError as exc:
+        return False, f"Не удалось остановить обработчик: {exc}"
+    return True, "Остановка после текущей задачи"
+
+
+def check_password(config: dict[str, Any]) -> None:
+    expected = auth_fingerprint(str(config.get("ui_password") or ""))
+    if st.session_state.get("auth_fingerprint") != expected:
+        st.session_state.pop("authenticated", None)
+    if not config.get("ui_password"):
+        return
+    if st.session_state.get("authenticated"):
+        return
+    st.title("ИИ-секретарь")
+    st.caption("Введите пароль для доступа к библиотеке встреч")
+    password = st.text_input("Пароль", type="password")
+    if st.button("Войти", type="primary"):
+        if verify_password(password, str(config["ui_password"])):
+            st.session_state.authenticated = True
+            st.session_state.auth_fingerprint = expected
+            st.rerun()
+        else:
+            st.error("Неверный пароль")
+    st.stop()
+
+
+def connected_models(config: dict[str, Any]) -> tuple[list[str], str | None]:
+    try:
+        return llm.list_models(config), None
+    except llm.OllamaError as exc:
+        return [], str(exc)
+
+
+def render_sidebar(config: dict[str, Any]) -> str:
+    st.sidebar.title("ИИ-секретарь")
+    page = st.sidebar.radio("Раздел", PAGES, label_visibility="collapsed")
+    status = db.worker_status(config)
+    running = is_worker_running(status)
+    st.sidebar.divider()
+    if running:
+        st.sidebar.success(f"Обработчик: {status.get('state') or 'работает'}")
+    else:
+        st.sidebar.warning("Обработчик не запущен")
+    if status.get("last_scan"):
+        st.sidebar.caption(f"Последнее сканирование: {status['last_scan'][11:19]}")
+    if running:
+        if st.sidebar.button("Остановить обработчик", width="stretch"):
+            ok, message = stop_worker()
+            (st.sidebar.info if ok else st.sidebar.error)(message)
+            st.rerun()
+    else:
+        if st.sidebar.button("Запустить обработчик", width="stretch"):
+            ok, message = start_worker()
+            (st.sidebar.success if ok else st.sidebar.error)(message)
+            st.rerun()
+    stats = db.stats(config)
+    st.sidebar.caption(
+        f"В очереди: {stats.get('queued', 0)} · "
+        f"В работе: {stats.get('processing', 0)} · "
+        f"Ошибок: {stats.get('error', 0)}"
+    )
+    st.sidebar.caption(f"Папка записей: {config['watch_dir']}")
+    if st.sidebar.button("Обновить", width="stretch"):
+        st.rerun()
+    return page
+
+
+def meetings_frame(meetings: list[dict[str, Any]]) -> pd.DataFrame:
+    rows = []
+    for meeting in meetings:
+        rows.append(
+            {
+                "ID": meeting["id"],
+                "Дата": meeting.get("meeting_date") or "",
+                "Название": meeting.get("title") or meeting["file_name"],
+                "Статус": status_label(meeting["status"]),
+                "Длительность": format_ts(meeting.get("duration_sec")),
+                "Ошибка": (meeting.get("error") or "")[:120],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def inbox_count(config: dict[str, Any]) -> int:
+    path = Path(config["watch_dir"]).expanduser()
+    if not path.exists():
+        return 0
+    extensions = {str(item).lower() for item in config.get("extensions", [])}
+    count = 0
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return 0
+    for item in entries:
+        if (
+            item.is_file()
+            and not item.is_symlink()
+            and item.suffix.lower() in extensions
+            and not item.name.startswith(".")
+        ):
+            count += 1
+    return count
+
+
+def render_overview(config: dict[str, Any]) -> None:
+    st.title("Обзор")
+    if not (ROOT / "config.json").exists():
+        st.info(
+            "Перед началом укажите папку, куда TrueConf складывает записи, "
+            "в разделе «Настройки»."
+        )
+    stats = db.stats(config)
+    columns = st.columns(5)
+    columns[0].metric("Всего встреч", stats.get("total", 0))
+    columns[1].metric("Готово", stats.get("done", 0))
+    columns[2].metric("В очереди", stats.get("queued", 0) + stats.get("processing", 0))
+    columns[3].metric("Ошибки", stats.get("error", 0))
+    columns[4].metric("Файлов в папке", inbox_count(config))
+    status = db.worker_status(config)
+    running = is_worker_running(status)
+    with st.container(border=True):
+        left, right = st.columns([2, 3])
+        if running:
+            left.success(f"Обработчик работает: {status.get('state') or 'без состояния'}")
+        else:
+            left.warning("Обработчик не запущен. Записи не будут обрабатываться автоматически.")
+        right.caption(
+            f"Последняя активность: {status.get('heartbeat') or 'нет'} · "
+            f"PID: {status.get('pid') or '—'}"
+        )
+        if not running:
+            if st.button("Запустить обработчик", type="primary"):
+                ok, message = start_worker()
+                (st.success if ok else st.error)(message)
+                st.rerun()
+    models, error = connected_models(config)
+    with st.container(border=True):
+        st.subheader("Модели")
+        if error:
+            st.error(error)
+        else:
+            st.write("Ollama доступна. Установленные модели: " + ", ".join(models))
+            if config["llm_model"] not in models:
+                st.warning(
+                    f"Модель «{config['llm_model']}» не установлена. "
+                    f"Выполните: ollama pull {config['llm_model']}"
+                )
+            if config.get("embedding_model") and config["embedding_model"] not in models:
+                st.warning(
+                    f"Модель эмбеддингов «{config['embedding_model']}» не установлена."
+                )
+        st.caption(
+            f"Whisper: {config['whisper_model']} · устройство: {config['whisper_device']} · "
+            f"язык: {config['language'] or 'авто'}"
+        )
+    st.subheader("Последние встречи")
+    recent = db.list_meetings(config, limit=12)
+    if recent:
+        st.dataframe(meetings_frame(recent), width="stretch", hide_index=True)
+    else:
+        st.info("Пока нет обработанных встреч.")
+    with st.expander("Как это работает"):
+        st.markdown(
+            "1. TrueConf складывает записи в папку.\n"
+            "2. Обработчик замечает новый файл, ждёт окончания записи и запускает распознавание.\n"
+            "3. Whisper создаёт расшифровку, Ollama — конспект с решениями и задачами.\n"
+            "4. Встреча появляется в библиотеке, по ней можно искать и задавать вопросы.\n"
+            "5. В разделе «Отчёты» можно собрать отчёт или инструкцию по накопленным данным."
+        )
+
+
+def render_queue(config: dict[str, Any]) -> None:
+    st.title("Очередь обработки")
+    st.caption(
+        "Новые файлы в папке обнаруживаются автоматически. "
+        "Если обработчик остановлен, запустите его в боковой панели."
+    )
+    meetings = db.list_meetings(
+        config, statuses=["queued", "processing", "error", "duplicate"], limit=200
+    )
+    done_with_errors = [
+        meeting
+        for meeting in db.list_meetings(config, statuses=["done"], limit=200)
+        if meeting.get("error")
+    ]
+    if not meetings and not done_with_errors:
+        st.success("Очередь пуста, ошибок нет.")
+        return
+    for meeting in meetings:
+        title = meeting.get("title") or meeting["file_name"]
+        with st.expander(
+            f"#{meeting['id']} · {title} · {status_label(meeting['status'])}",
+            expanded=meeting["status"] == "error",
+        ):
+            st.write(f"Файл: `{meeting['source_path']}`")
+            st.write(f"Размер: {human_size(meeting.get('file_size'))}")
+            st.write(f"Добавлено: {meeting.get('created_at')}")
+            if meeting.get("error"):
+                st.error(meeting["error"])
+            if meeting["status"] in {"error", "duplicate"}:
+                label = (
+                    "Обработать как отдельную встречу"
+                    if meeting["status"] == "duplicate"
+                    else "Повторить обработку"
+                )
+                if st.button(label, key=f"retry_{meeting['id']}"):
+                    if db.set_retry(config, meeting["id"]):
+                        st.success("Задача возвращена в очередь")
+                        st.rerun()
+                    else:
+                        st.error("Эту задачу сейчас нельзя вернуть в очередь")
+    if done_with_errors:
+        st.subheader("Готово, но есть замечания")
+        for meeting in done_with_errors:
+            with st.expander(f"#{meeting['id']} · {meeting.get('title') or meeting['file_name']}"):
+                st.warning(meeting["error"])
+                if st.button(
+                    "Пересобрать конспект", key=f"resummary_queue_{meeting['id']}"
+                ):
+                    if meeting["status"] != "done":
+                        st.error("Сначала завершите обработку встречи")
+                    elif db.set_needs_resummary(config, meeting["id"]):
+                        st.success("Конспект будет пересобран")
+                        st.rerun()
+                    else:
+                        st.info("Пересборка уже запланирована")
+
+
+def meeting_label(meeting: dict[str, Any]) -> str:
+    return (
+        f"{meeting.get('meeting_date') or 'без даты'} · "
+        f"{meeting.get('title') or meeting['file_name']} · "
+        f"{status_label(meeting['status'])}"
+    )
+
+
+def transcript_markdown(segments: list[dict[str, Any]], mapping: dict[str, str]) -> str:
+    lines: list[str] = []
+    for segment in segments:
+        speaker = segment.get("speaker") or ""
+        display = mapping.get(speaker, speaker)
+        start = segment.get("start", segment.get("start_sec", 0))
+        prefix = f"`{format_ts(start)}`"
+        if display:
+            lines.append(f"**{display}** {prefix}  \n{segment['text']}")
+        else:
+            lines.append(f"{prefix}  \n{segment['text']}")
+    return "\n\n".join(lines)
+
+
+def transcript_plain(segments: list[dict[str, Any]], mapping: dict[str, str]) -> str:
+    lines: list[str] = []
+    for segment in segments:
+        speaker = segment.get("speaker") or ""
+        display = mapping.get(speaker, speaker)
+        start = segment.get("start", segment.get("start_sec", 0))
+        prefix = f"[{format_ts(start)}]"
+        lines.append(f"{prefix} {display + ': ' if display else ''}{segment['text']}")
+    return "\n".join(lines)
+
+
+def markdown_content(meeting: dict[str, Any]) -> str:
+    path = meeting.get("markdown_path")
+    if path and Path(path).exists():
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError:
+            pass
+    return meeting.get("summary") or ""
+
+
+def render_library(config: dict[str, Any]) -> None:
+    st.title("Библиотека встреч")
+    query = st.text_input(
+        "Поиск по названиям и расшифровкам",
+        placeholder="Например: бюджет, сроки, интеграция",
+    )
+    if query:
+        meetings = db.find_meetings(config, query, limit=100)
+        chunks = db.search_chunks(config, query, limit=12)
+        if chunks:
+            with st.expander("Найденные фрагменты", expanded=False):
+                for chunk in chunks:
+                    st.markdown(
+                        f"**{chunk['title']}** · {format_ts(chunk['start_sec'])}–"
+                        f"{format_ts(chunk['end_sec'])}  \n{chunk['snippet']}"
+                    )
+    else:
+        meetings = db.list_meetings(config, limit=300)
+    if not meetings:
+        st.info("Встречи не найдены.")
+        return
+    lookup = {meeting["id"]: meeting_label(meeting) for meeting in meetings}
+    selected_id = st.selectbox(
+        "Встреча",
+        list(lookup),
+        format_func=lambda meeting_id: lookup.get(meeting_id, ""),
+    )
+    meeting = db.get_meeting(config, selected_id)
+    if meeting is None:
+        st.error("Встреча не найдена")
+        return
+    segments = db.get_segments(config, selected_id)
+    mapping = read_json(meeting.get("speaker_names"), {})
+    st.subheader(meeting.get("title") or meeting["file_name"])
+    st.caption(
+        f"Дата: {meeting.get('meeting_date') or '—'} · "
+        f"Длительность: {format_ts(meeting.get('duration_sec'))} · "
+        f"Статус: {status_label(meeting['status'])} · "
+        f"Файл: {meeting['file_name']}"
+    )
+    if meeting.get("error"):
+        st.warning(meeting["error"])
+    tabs = st.tabs(["Конспект", "Расшифровка", "Метаданные", "Файл"])
+    with tabs[0]:
+        if meeting.get("summary"):
+            st.markdown(meeting["summary"])
+        else:
+            st.info("Конспект ещё не сформирован.")
+        content = markdown_content(meeting)
+        if content:
+            st.download_button(
+                "Скачать Markdown",
+                content,
+                file_name=f"meeting_{meeting['id']}.md",
+                mime="text/markdown",
+                key=f"download_summary_{meeting['id']}",
+            )
+    with tabs[1]:
+        if segments:
+            plain = transcript_plain(segments, mapping)
+            st.text_area(
+                "Расшифровка",
+                value=plain,
+                height=600,
+                disabled=True,
+                key=f"transcript_{meeting['id']}",
+            )
+            st.download_button(
+                "Скачать расшифровку",
+                plain,
+                file_name=f"transcript_{meeting['id']}.txt",
+                mime="text/plain",
+                key=f"download_transcript_{meeting['id']}",
+            )
+        else:
+            st.info("Расшифровки пока нет.")
+    with tabs[2]:
+        with st.form(f"metadata_{meeting['id']}"):
+            title = st.text_input(
+                "Название", value=meeting.get("title") or meeting["file_name"]
+            )
+            parsed_date = parse_date(meeting.get("meeting_date")) or date.today()
+            meeting_date = st.date_input("Дата встречи", value=parsed_date)
+            participants = read_json(meeting.get("participants"), [])
+            participants_text = st.text_input(
+                "Участники через запятую", value=", ".join(str(item) for item in participants)
+            )
+            speakers = db.get_segment_speakers(config, meeting["id"])
+            names: dict[str, str] = {}
+            if speakers:
+                st.caption("Имена спикеров")
+                for speaker in speakers:
+                    names[speaker] = st.text_input(
+                        speaker,
+                        value=mapping.get(speaker, ""),
+                        key=f"speaker_{meeting['id']}_{speaker}",
+                    )
+            else:
+                st.caption(
+                    "Спикеры не разделены. Включите диаризацию в настройках, "
+                    "чтобы подписывать реплики."
+                )
+            editable = meeting["status"] == "done" and not meeting.get("needs_resummary")
+            saved = st.form_submit_button("Сохранить", disabled=not editable)
+            if not editable:
+                st.caption("Метаданные доступны только для завершённых встреч без ожидающих задач.")
+            if saved:
+                participant_list = [
+                    item.strip() for item in participants_text.split(",") if item.strip()
+                ]
+                clean_names = {key: value.strip() for key, value in names.items() if value.strip()}
+                if db.update_metadata(
+                    config,
+                    meeting["id"],
+                    title.strip() or meeting["file_name"],
+                    meeting_date.isoformat(),
+                    participant_list,
+                    clean_names,
+                ):
+                    pipeline.write_markdown(config, meeting["id"])
+                    st.success("Метаданные сохранены")
+                else:
+                    st.error("Метаданные изменились в другой задаче. Обновите страницу.")
+                st.rerun()
+        if not speakers:
+            st.caption(
+                "Для автоматического разделения спикеров нужен HF-токен и пакет pyannote.audio."
+            )
+    with tabs[3]:
+        left, right = st.columns(2)
+        left.write(f"Исходный файл: `{meeting['source_path']}`")
+        left.write(f"Размер: {human_size(meeting.get('file_size'))}")
+        left.write(f"Хеш: `{meeting.get('file_hash') or '—'}`")
+        right.write(f"Markdown: `{meeting.get('markdown_path') or '—'}`")
+        right.write(f"Создано: {meeting.get('created_at')}")
+        right.write(f"Завершено: {meeting.get('finished_at') or '—'}")
+        pending = bool(meeting.get("needs_resummary"))
+        if pending:
+            st.caption("Для этой встречи уже запланирована пересборка конспекта.")
+        if meeting["status"] == "done" and st.button(
+            "Пересобрать конспект",
+            disabled=pending,
+            key=f"resummary_{meeting['id']}",
+        ):
+            if db.set_needs_resummary(config, meeting["id"]):
+                st.success("Задача на пересборку конспекта добавлена")
+                st.rerun()
+            else:
+                st.info("Пересборка уже запланирована")
+        confirm = st.checkbox(
+            "Подтверждаю повторную расшифровку файла",
+            key=f"confirm_retry_{meeting['id']}",
+        )
+        if st.button(
+            "Обработать заново",
+            disabled=not confirm or pending,
+            key=f"retry_full_{meeting['id']}",
+        ):
+            if db.set_retry(config, meeting["id"]):
+                st.success("Встреча возвращена в очередь")
+                st.rerun()
+            else:
+                st.error("Эту встречу сейчас нельзя вернуть в очередь")
+
+
+def semantic_chunks(
+    config: dict[str, Any], query: str, limit: int, date_from: str | None, date_to: str | None
+) -> list[dict[str, Any]]:
+    model = config.get("embedding_model") or ""
+    if not model:
+        return []
+    try:
+        query_vector = llm.ollama_embed(config, query)
+    except Exception:
+        return []
+    rows = db.get_chunks_with_embeddings(
+        config, limit=20000, date_from=date_from, date_to=date_to
+    )
+    import numpy as np
+
+    query_array = np.asarray(query_vector, dtype=float)
+    query_norm = float(np.linalg.norm(query_array))
+    if query_norm == 0:
+        return []
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for row in rows:
+        try:
+            vector = np.asarray(json.loads(row["embedding"]), dtype=float)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if vector.shape != query_array.shape:
+            continue
+        denominator = query_norm * float(np.linalg.norm(vector))
+        if denominator == 0:
+            continue
+        scored.append((float(np.dot(query_array, vector) / denominator), row))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in scored[:limit]]
+
+
+def search_context(
+    config: dict[str, Any],
+    query: str,
+    limit: int,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, Any]]:
+    if not query.strip():
+        return db.get_chunks_for_period(config, date_from, date_to, limit=limit)
+    chunks = semantic_chunks(config, query, limit, date_from, date_to)
+    seen = {chunk["id"] for chunk in chunks}
+    lexical = db.search_chunks(
+        config, query, limit=limit, date_from=date_from, date_to=date_to
+    )
+    for chunk in lexical:
+        if chunk["id"] not in seen:
+            chunks.append(chunk)
+            seen.add(chunk["id"])
+    if len(chunks) < limit:
+        for chunk in db.get_chunks_for_period(config, date_from, date_to, limit=limit):
+            if chunk["id"] not in seen:
+                chunks.append(chunk)
+                seen.add(chunk["id"])
+            if len(chunks) >= limit:
+                break
+    return chunks[:limit]
+
+
+def context_block(
+    chunks: list[dict[str, Any]], max_chars: int | None = None
+) -> str:
+    parts: list[str] = []
+    total = 0
+    for index, chunk in enumerate(chunks, start=1):
+        speaker = chunk.get("speaker") or "не определён"
+        part = (
+            f"[{index}] Встреча: {chunk['title']} | Дата: {chunk.get('meeting_date') or '—'} | "
+            f"Фрагмент: {format_ts(chunk['start_sec'])}–{format_ts(chunk['end_sec'])} | "
+            f"Спикер: {speaker}\n{chunk['text']}"
+        )
+        if max_chars is not None and total + len(part) > max_chars:
+            break
+        parts.append(part)
+        total += len(part) + 2
+    return "\n\n".join(parts)
+
+
+def source_details(chunk: dict[str, Any]) -> str:
+    return (
+        f"{chunk['title']} · {chunk.get('meeting_date') or '—'} · "
+        f"{format_ts(chunk['start_sec'])}–{format_ts(chunk['end_sec'])}"
+    )
+
+
+def source_caption(chunk: dict[str, Any], index: int) -> str:
+    return f"[{index}] {source_details(chunk)}"
+
+
+def render_chat(config: dict[str, Any]) -> None:
+    st.title("Чат по библиотеке")
+    st.caption(
+        "Ответы строятся только по сохранённым расшифровкам. "
+        "Источники показываются под каждым ответом."
+    )
+    if "chat_messages" not in st.session_state:
+        st.session_state.chat_messages = []
+    if st.button("Очистить историю"):
+        st.session_state.chat_messages = []
+        st.rerun()
+    for message in st.session_state.chat_messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            sources = message.get("sources") or []
+            if sources:
+                with st.expander("Источники"):
+                    for index, source in enumerate(sources, start=1):
+                        st.caption(source_caption(source, index))
+                        st.text(source["text"][:1200])
+    prompt = st.chat_input("Спросите по встречам")
+    if not prompt:
+        return
+    st.session_state.chat_messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        with st.spinner("Ищу по библиотеке и формулирую ответ"):
+            chunks = search_context(
+                config, prompt, int(config.get("chat_context_chunks", 8))
+            )
+            if not chunks:
+                answer = "В библиотеке не нашлось подходящих фрагментов. Уточните запрос."
+            else:
+                instruction = (
+                    "Ответь на вопрос по-русски, опираясь только на фрагменты ниже. "
+                    "Если в них нет ответа, скажи об этом. Не выдумывай. "
+                    "Ссылайся на источники в формате [1], [2]."
+                )
+                try:
+                    answer = llm.ollama_chat(
+                        config,
+                        [
+                            {"role": "system", "content": pipeline.SYSTEM_PROMPT},
+                            {
+                                "role": "user",
+                                "content": f"{instruction}\n\nВопрос: {prompt}\n\n"
+                                f"Фрагменты:\n{context_block(chunks, int(config.get('llm_num_ctx', 16384)) * 2)}",
+                            },
+                        ],
+                    )
+                except Exception as exc:
+                    answer = f"Не удалось получить ответ от Ollama: {exc}"
+            st.markdown(answer)
+            if chunks:
+                with st.expander("Источники"):
+                    for index, chunk in enumerate(chunks, start=1):
+                        st.caption(source_caption(chunk, index))
+                        st.text(chunk["text"][:1200])
+    st.session_state.chat_messages.append(
+        {"role": "assistant", "content": answer, "sources": chunks if chunks else []}
+    )
+    st.rerun()
+
+
+REPORT_INSTRUCTIONS = {
+    "Отчёт": (
+        "Составь аналитический отчёт: цель, ключевые факты, принятые решения, "
+        "задачи и ответственные, риски, выводы."
+    ),
+    "Инструкция": (
+        "Составь пошаговую инструкцию на основе материалов: область применения, "
+        "подготовка, порядок действий, проверка результата, типовые ошибки."
+    ),
+    "Сводка за период": (
+        "Составь сводку: главные темы, решения, задачи, риски и открытые вопросы "
+        "за указанный период."
+    ),
+}
+
+
+def render_reports(config: dict[str, Any]) -> None:
+    st.title("Отчёты и инструкции")
+    default_from = date.today() - timedelta(days=30)
+    with st.form("report_form"):
+        kind = st.selectbox("Тип документа", list(REPORT_INSTRUCTIONS))
+        topic = st.text_input(
+            "Тема или вопрос",
+            placeholder="Например: статус интеграции, бюджет проекта, регламент запуска",
+        )
+        columns = st.columns(2)
+        date_from = columns[0].date_input("С даты", value=default_from)
+        date_to = columns[1].date_input("По дату", value=date.today())
+        source_count = st.slider(
+            "Сколько фрагментов использовать",
+            5,
+            60,
+            int(config.get("report_context_chunks", 20)),
+        )
+        submitted = st.form_submit_button("Сформировать", type="primary")
+    if submitted:
+        if date_from > date_to:
+            st.error("Дата начала позже даты окончания")
+        else:
+            with st.spinner("Собираю материалы и формирую документ"):
+                chunks = search_context(
+                    config,
+                    topic.strip(),
+                    source_count,
+                    date_from.isoformat(),
+                    date_to.isoformat(),
+                )
+                if not chunks:
+                    st.error("Не нашлось материалов за выбранный период.")
+                else:
+                    instruction = REPORT_INSTRUCTIONS[kind]
+                    prompt = (
+                        f"{instruction}\n"
+                        f"Тема: {topic.strip() or 'все материалы за период'}.\n"
+                        "Опирайся только на фрагменты, не выдумывай. "
+                        "Ссылайся на источники по ходу текста в формате [1], [2]. "
+                        "Не добавляй отдельный раздел источников. Пиши по-русски, в Markdown."
+                    )
+                    try:
+                        content = llm.ollama_chat(
+                            config,
+                            [
+                                {"role": "system", "content": pipeline.SYSTEM_PROMPT},
+                                {
+                                    "role": "user",
+                                    "content": f"{prompt}\n\nМатериалы:\n"
+                                    f"{context_block(chunks, int(config.get('llm_num_ctx', 16384)) * 2)}",
+                                },
+                            ],
+                            timeout=float(config.get("llm_timeout_seconds", 900)),
+                        )
+                    except Exception as exc:
+                        st.error(f"Не удалось сформировать документ: {exc}")
+                        content = ""
+                    if content:
+                        sources = "\n".join(
+                            f"{index}. {source_details(chunk)}"
+                            for index, chunk in enumerate(chunks, start=1)
+                        )
+                        content = content.rstrip() + f"\n\n## Источники\n{sources}\n"
+                        title = f"{kind}: {topic.strip() or 'за период'}"
+                        reports_dir = ensure_private_dir(
+                            Path(config["reports_dir"]).expanduser()
+                        )
+                        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+                        path = reports_dir / f"{stamp}_{slugify(title)}.md"
+                        atomic_write_text(path, content, 0o600)
+                        report_id = db.insert_report(
+                            config,
+                            title,
+                            kind,
+                            f"{date_from.isoformat()} — {date_to.isoformat()}",
+                            content,
+                            str(path),
+                        )
+                        st.success(f"Документ сохранён, ID {report_id}")
+                        st.markdown(content)
+                        st.download_button(
+                            "Скачать Markdown",
+                            content,
+                            file_name=path.name,
+                            mime="text/markdown",
+                            key=f"download_generated_{report_id}",
+                        )
+    st.divider()
+    st.subheader("Сохранённые документы")
+    reports = db.list_reports(config, limit=50)
+    if not reports:
+        st.info("Сохранённых документов пока нет.")
+        return
+    report_lookup = {
+        item["id"]: f"{item['created_at'][:16]} · {item['title']}" for item in reports
+    }
+    selected = st.selectbox(
+        "Документ",
+        list(report_lookup),
+        format_func=lambda report_id: report_lookup.get(report_id, ""),
+    )
+    report = db.get_report(config, selected)
+    if report is not None:
+        st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']}")
+        st.markdown(report["content"])
+        st.download_button(
+            "Скачать",
+            report["content"],
+            file_name=Path(report.get("path") or "report.md").name,
+            mime="text/markdown",
+            key=f"download_report_{report['id']}",
+        )
+
+
+def render_settings(config: dict[str, Any]) -> None:
+    st.title("Настройки")
+    models, model_error = connected_models(config)
+    if model_error:
+        st.error(model_error)
+    with st.form("settings_form"):
+        st.subheader("Папки")
+        watch_dir = st.text_input("Папка с записями TrueConf", value=config["watch_dir"])
+        library_dir = st.text_input("Папка библиотеки Markdown", value=config["library_dir"])
+        reports_dir = st.text_input("Папка отчётов", value=config["reports_dir"])
+        db_path = st.text_input(
+            "Файл базы SQLite",
+            value=config["db_path"],
+            disabled=True,
+            help="Путь к базе меняется в config.json при остановленном приложении.",
+        )
+        models_dir = st.text_input("Папка моделей Whisper", value=config["models_dir"])
+        st.subheader("Распознавание")
+        language = st.text_input(
+            "Язык (пусто — автоопределение)", value=config.get("language", "ru")
+        )
+        whisper_model = st.text_input(
+            "Модель Whisper", value=config["whisper_model"],
+            help="large-v3 — лучшее качество; medium или small — быстрее на слабом железе",
+        )
+        whisper_device = st.selectbox(
+            "Устройство",
+            ["auto", "cuda", "cpu"],
+            index=["auto", "cuda", "cpu"].index(config.get("whisper_device", "auto"))
+            if config.get("whisper_device", "auto") in ["auto", "cuda", "cpu"]
+            else 0,
+        )
+        whisper_compute_type = st.text_input(
+            "Тип вычислений",
+            value=config.get("whisper_compute_type", "int8_float16"),
+            help="int8_float16 экономит видеопамять; int8 — для CPU; auto — автоматически",
+        )
+        diarization_enabled = st.checkbox(
+            "Разделять спикеров (pyannote)",
+            value=bool(config.get("diarization_enabled")),
+        )
+        hf_token_set = bool(config.get("hf_token"))
+        hf_token = st.text_input(
+            "Новый HF-токен для pyannote",
+            value="",
+            type="password",
+            placeholder="установлен" if hf_token_set else "не задан",
+            help="Оставьте пустым, чтобы не менять сохранённый токен.",
+        )
+        clear_hf_token = st.checkbox("Удалить сохранённый HF-токен")
+        st.subheader("Ollama")
+        ollama_url = st.text_input("URL Ollama", value=config["ollama_url"])
+        llm_model = st.text_input("Модель для конспектов", value=config["llm_model"])
+        if models:
+            st.caption("Установленные модели: " + ", ".join(models))
+        embedding_model = st.text_input(
+            "Модель эмбеддингов (пусто — поиск только по словам)",
+            value=config.get("embedding_model", ""),
+        )
+        llm_num_ctx = st.number_input(
+            "Контекст модели, токенов",
+            min_value=512,
+            max_value=1048576,
+            step=1024,
+            value=clamped_int(config.get("llm_num_ctx"), 512, 1048576, 16384),
+        )
+        llm_timeout = st.number_input(
+            "Таймаут запроса к Ollama, секунд",
+            min_value=10,
+            max_value=86400,
+            step=60,
+            value=clamped_int(config.get("llm_timeout_seconds"), 10, 86400, 900),
+        )
+        st.subheader("Обработка")
+        summary_chunk_chars = st.number_input(
+            "Размер фрагмента для конспекта, символов",
+            min_value=500,
+            max_value=200000,
+            step=1000,
+            value=clamped_int(config.get("summary_chunk_chars"), 500, 200000, 16000),
+        )
+        chunk_chars = st.number_input(
+            "Размер фрагмента для поиска, символов",
+            min_value=200,
+            max_value=20000,
+            step=100,
+            value=clamped_int(config.get("chunk_chars"), 200, 20000, 1400),
+        )
+        chat_context_chunks = st.number_input(
+            "Фрагментов в чате",
+            min_value=1,
+            max_value=200,
+            value=clamped_int(config.get("chat_context_chunks"), 1, 200, 8),
+        )
+        report_context_chunks = st.number_input(
+            "Фрагментов в отчёте",
+            min_value=1,
+            max_value=500,
+            value=clamped_int(config.get("report_context_chunks"), 1, 500, 20),
+        )
+        poll_seconds = st.number_input(
+            "Интервал сканирования, секунд",
+            min_value=1,
+            max_value=3600,
+            value=clamped_int(config.get("worker_poll_seconds"), 1, 3600, 10),
+        )
+        stability_seconds = st.number_input(
+            "Ждать стабильности файла, секунд",
+            min_value=0,
+            max_value=3600,
+            value=clamped_int(config.get("file_stability_seconds"), 0, 3600, 20),
+        )
+        st.subheader("Доступ")
+        password_set = bool(config.get("ui_password"))
+        ui_password = st.text_input(
+            "Новый пароль на веб-интерфейс",
+            value="",
+            type="password",
+            placeholder="установлен" if password_set else "без пароля",
+            help="Оставьте пустым, чтобы не менять текущий пароль.",
+        )
+        disable_password = st.checkbox("Отключить пароль")
+        saved = st.form_submit_button("Сохранить настройки", type="primary")
+        if saved:
+            raw_db_path = db_path.strip()
+            new_db_path = (
+                str(Path(raw_db_path).expanduser().resolve()) if raw_db_path else ""
+            )
+            if (
+                new_db_path
+                and new_db_path != config["db_path"]
+                and is_worker_running(db.worker_status(config))
+            ):
+                st.error(
+                    "Остановите обработчик перед сменой файла базы данных. "
+                    "Иначе часть данных попадёт в старую базу, часть — в новую."
+                )
+            else:
+                updates = {
+                    "watch_dir": watch_dir.strip(),
+                    "library_dir": library_dir.strip(),
+                    "reports_dir": reports_dir.strip(),
+                    "db_path": raw_db_path,
+                    "models_dir": models_dir.strip(),
+                    "language": language.strip(),
+                    "whisper_model": whisper_model.strip(),
+                    "whisper_device": whisper_device,
+                    "whisper_compute_type": whisper_compute_type.strip(),
+                    "diarization_enabled": bool(diarization_enabled),
+                    "ollama_url": ollama_url.strip(),
+                    "llm_model": llm_model.strip(),
+                    "embedding_model": embedding_model.strip(),
+                    "llm_num_ctx": int(llm_num_ctx),
+                    "llm_timeout_seconds": int(llm_timeout),
+                    "summary_chunk_chars": int(summary_chunk_chars),
+                    "chunk_chars": int(chunk_chars),
+                    "chat_context_chunks": int(chat_context_chunks),
+                    "report_context_chunks": int(report_context_chunks),
+                    "worker_poll_seconds": int(poll_seconds),
+                    "file_stability_seconds": int(stability_seconds),
+                }
+                if disable_password:
+                    updates["ui_password"] = ""
+                elif ui_password.strip():
+                    updates["ui_password"] = hash_password(ui_password)
+                if clear_hf_token:
+                    updates["hf_token"] = ""
+                elif hf_token.strip():
+                    updates["hf_token"] = hf_token.strip()
+                try:
+                    save_config(updates)
+                except (ConfigError, OSError) as exc:
+                    st.error(f"Настройки не сохранены: {exc}")
+                else:
+                    st.success(
+                        "Настройки сохранены. Перезапустите обработчик, "
+                        "чтобы применить изменения."
+                    )
+                    st.rerun()
+    st.divider()
+    st.subheader("Проверка окружения")
+    checks = {
+        "faster-whisper": "faster_whisper",
+        "PyAV (чтение аудио)": "av",
+        "pyannote.audio (спикеры)": "pyannote.audio",
+        "Streamlit": "streamlit",
+        "pandas": "pandas",
+    }
+    rows = []
+    for label, module in checks.items():
+        rows.append(
+            {
+                "Компонент": label,
+                "Установлен": "да" if module_present(module) else "нет",
+            }
+        )
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    status = db.worker_status(config)
+    st.write(
+        f"Обработчик: {'работает' if is_worker_running(status) else 'остановлен'} · "
+        f"PID: {status.get('pid') or '—'} · "
+        f"Последняя активность: {status.get('heartbeat') or '—'}"
+    )
+    st.caption(
+        "Если включена диаризация, установите pyannote.audio и torch, "
+        "примите условия модели pyannote/speaker-diarization-3.1 на Hugging Face "
+        "и укажите токен."
+    )
+    st.caption(
+        "Для семантического поиска установите модель эмбеддингов, например: "
+        "ollama pull bge-m3, и укажите её в настройках. "
+        "Эмбеддинги считаются при обработке новых записей."
+    )
+
+
+try:
+    config = load_config()
+    ensure_dirs(config)
+    db.init_db(config)
+except (ConfigError, OSError, RuntimeError) as exc:
+    st.error(f"Не удалось запустить приложение: {exc}")
+    st.stop()
+check_password(config)
+page = render_sidebar(config)
+if page == "Обзор":
+    render_overview(config)
+elif page == "Очередь":
+    render_queue(config)
+elif page == "Библиотека":
+    render_library(config)
+elif page == "Чат":
+    render_chat(config)
+elif page == "Отчёты":
+    render_reports(config)
+elif page == "Настройки":
+    render_settings(config)

@@ -1,0 +1,493 @@
+from __future__ import annotations
+
+import gc
+import json
+import logging
+import tempfile
+import wave
+from pathlib import Path
+from typing import Any
+
+from . import db, llm
+from .utils import (
+    atomic_write_text,
+    ensure_private_dir,
+    format_ts,
+    normalize_summary,
+    parse_json_object,
+    sha256_file,
+    slugify,
+    split_text,
+)
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "Ты — личный секретарь по деловым встречам. Отвечай по-русски, "
+    "только на основе предоставленных материалов, не выдумывай факты."
+)
+
+MAP_PROMPT = (
+    "Ниже фрагмент расшифровки деловой встречи. Выдели только факты: "
+    "темы, решения, задачи (кто, что, срок), риски и открытые вопросы. "
+    "Пиши кратко, маркированным списком, без вступления."
+)
+
+FINAL_PROMPT = (
+    "Ниже конспекты фрагментов одной встречи. Сформируй единый итог строго в JSON "
+    "по схеме:\n"
+    '{"краткое_содержание": "2-5 предложений", '
+    '"ключевые_темы": ["..."], "решения": ["..."], '
+    '"задачи": ["задача; ответственный; срок"], "риски": ["..."], '
+    '"участники": ["..."], "открытые_вопросы": ["..."]}\n'
+    "Не добавляй пояснений вне JSON. Если данных для поля нет, верни пустой массив "
+    "или пустую строку."
+)
+
+
+def decode_audio(source: Path) -> Any:
+    from faster_whisper.audio import decode_audio as decode
+
+    return decode(str(source), sampling_rate=16000)
+
+
+def _write_wav(audio: Any, path: Path) -> None:
+    import numpy as np
+
+    pcm = np.clip(audio, -1.0, 1.0)
+    pcm = (pcm * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(pcm.tobytes())
+
+
+def _run_whisper(
+    audio: Any,
+    config: dict[str, Any],
+    device: str,
+    compute_type: str,
+) -> tuple[list[dict[str, Any]], str, str]:
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(
+        config["whisper_model"],
+        device=device,
+        compute_type=compute_type,
+        download_root=str(Path(config["models_dir"]).expanduser()),
+    )
+    try:
+        language = config.get("language") or None
+        iterator, info = model.transcribe(
+            audio,
+            language=language,
+            beam_size=5,
+            vad_filter=True,
+            condition_on_previous_text=False,
+            word_timestamps=False,
+        )
+        segments: list[dict[str, Any]] = []
+        for segment in iterator:
+            text = segment.text.strip()
+            if not text:
+                continue
+            segments.append(
+                {
+                    "start": float(segment.start),
+                    "end": float(segment.end),
+                    "text": text,
+                    "speaker": "",
+                }
+            )
+            if len(segments) % 50 == 0:
+                logger.info("Распознано фрагментов: %s", len(segments))
+        detected = str(getattr(info, "language", "") or config.get("language") or "")
+        return segments, detected, device
+    finally:
+        del model
+        gc.collect()
+
+
+def transcribe(
+    config: dict[str, Any], audio: Any
+) -> tuple[list[dict[str, Any]], str, str]:
+    device = str(config.get("whisper_device", "auto"))
+    compute_type = str(config.get("whisper_compute_type", "auto"))
+    try:
+        return _run_whisper(audio, config, device, compute_type)
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
+        gc.collect()
+    try:
+        return _run_whisper(audio, config, "cpu", "int8")
+    except Exception:
+        gc.collect()
+        return _run_whisper(audio, config, "cpu", "float32")
+
+
+def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
+    from pyannote.audio import Pipeline
+    import torch
+
+    token = config.get("hf_token") or ""
+    if not token:
+        raise RuntimeError("для диаризации нужен HF-токен в настройках")
+    try:
+        pipeline = Pipeline.from_pretrained(
+            "pyannote/speaker-diarization-3.1", token=token
+        )
+    except TypeError:
+        pipeline = Pipeline.from_pretrained(
+            "pyannote/speaker-diarization-3.1", use_auth_token=token
+        )
+    if torch.cuda.is_available():
+        pipeline.to(torch.device("cuda"))
+    handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+    wav_path = Path(handle.name)
+    handle.close()
+    try:
+        _write_wav(audio, wav_path)
+        output = pipeline(str(wav_path))
+        annotation = getattr(output, "speaker_diarization", output)
+        turns = [
+            (float(turn.start), float(turn.end), str(label))
+            for turn, _, label in annotation.itertracks(yield_label=True)
+        ]
+    finally:
+        try:
+            wav_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        del pipeline
+        gc.collect()
+    if not turns:
+        raise RuntimeError("диаризация не нашла реплик")
+    return turns
+
+
+def assign_speakers(
+    segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
+) -> None:
+    labels = sorted({label for _, _, label in turns})
+    mapping = {label: f"Спикер {index + 1}" for index, label in enumerate(labels)}
+    for segment in segments:
+        start = float(segment["start"])
+        end = float(segment["end"])
+        best_label = ""
+        best_overlap = 0.0
+        for turn_start, turn_end, label in turns:
+            overlap = min(end, turn_end) - max(start, turn_start)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_label = label
+        segment["speaker"] = mapping.get(best_label, "Спикер ?") if best_label else "Спикер ?"
+
+
+def build_transcript_text(
+    segments: list[dict[str, Any]], speaker_names: dict[str, str] | None = None
+) -> str:
+    mapping = speaker_names or {}
+    lines: list[str] = []
+    for segment in segments:
+        speaker = segment.get("speaker") or ""
+        display = mapping.get(speaker, speaker)
+        start = segment.get("start", segment.get("start_sec", 0))
+        prefix = f"[{format_ts(start)}]"
+        if display:
+            lines.append(f"{prefix} {display}: {segment['text']}")
+        else:
+            lines.append(f"{prefix} {segment['text']}")
+    return "\n".join(lines)
+
+
+def build_chunks(
+    segments: list[dict[str, Any]], max_chars: int
+) -> list[dict[str, Any]]:
+    chunks: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+    char_count = 0
+
+    def flush() -> None:
+        nonlocal current, char_count
+        if not current:
+            return
+        speakers = {item.get("speaker") or "" for item in current}
+        chunks.append(
+            {
+                "start": float(current[0].get("start", current[0].get("start_sec", 0))),
+                "end": float(current[-1].get("end", current[-1].get("end_sec", 0))),
+                "speaker": speakers.pop() if len(speakers) == 1 else "",
+                "text": " ".join(item["text"] for item in current).strip(),
+            }
+        )
+        current = []
+        char_count = 0
+
+    for segment in segments:
+        text = segment["text"]
+        if current and (
+            char_count + len(text) > max_chars
+            or float(segment.get("start", segment.get("start_sec", 0)))
+            - float(current[0].get("start", current[0].get("start_sec", 0))) > 120
+        ):
+            flush()
+        current.append(segment)
+        char_count += len(text) + 1
+    flush()
+    return chunks
+
+
+def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
+    if not config.get("embedding_model"):
+        return
+    for index, chunk in enumerate(chunks):
+        try:
+            vector = llm.ollama_embed(config, chunk["text"])
+            chunk["embedding"] = json.dumps(vector)
+        except Exception as exc:
+            logger.warning("Эмбеддинги недоступны, индексация без векторов: %s", exc)
+            break
+        if (index + 1) % 20 == 0:
+            logger.info("Посчитано эмбеддингов: %s", index + 1)
+
+
+def summarize_segments(
+    config: dict[str, Any],
+    segments: list[dict[str, Any]],
+    speaker_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    transcript = build_transcript_text(segments, speaker_names)
+    if not transcript.strip():
+        raise RuntimeError("расшифровка пуста")
+    context_chars = int(config.get("llm_num_ctx", 16384)) * 2
+    part_limit = max(2000, context_chars - len(MAP_PROMPT) - 2000)
+    requested = int(config.get("summary_chunk_chars", 16000))
+    parts = split_text(transcript, min(requested, part_limit))
+    if len(parts) == 1:
+        notes = parts[0]
+    else:
+        collected: list[str] = []
+        for index, part in enumerate(parts, start=1):
+            logger.info("Конспект: фрагмент %s из %s", index, len(parts))
+            collected.append(
+                llm.ollama_chat(
+                    config,
+                    [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": f"{MAP_PROMPT}\n\nФрагмент {index}:\n{part}",
+                        },
+                    ],
+                )
+            )
+        notes = "\n\n".join(collected)
+    notes_limit = max(2000, context_chars - len(FINAL_PROMPT) - 2000)
+    if len(notes) > notes_limit:
+        logger.warning(
+            "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели",
+            len(notes),
+            notes_limit,
+        )
+        notes = notes[:notes_limit]
+    raw = llm.ollama_chat(
+        config,
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"{FINAL_PROMPT}\n\nКонспекты фрагментов:\n{notes}"},
+        ],
+        json_mode=True,
+        keep_alive="0s",
+    )
+    summary = normalize_summary(parse_json_object(raw))
+    if not summary.get("markdown", "").strip():
+        raise RuntimeError("Ollama вернула пустой конспект")
+    return summary
+
+
+def write_markdown(
+    config: dict[str, Any], meeting_id: int, status_override: str | None = None
+) -> str:
+    meeting = db.get_meeting(config, meeting_id)
+    if meeting is None:
+        raise RuntimeError("встреча не найдена")
+    segments = db.get_segments(config, meeting_id)
+    speaker_names = json.loads(meeting.get("speaker_names") or "{}")
+    title = " ".join(
+        str(meeting.get("title") or Path(meeting["file_name"]).stem).split()
+    )
+    date_value = meeting.get("meeting_date") or meeting["created_at"][:10]
+    source_file = json.dumps(meeting["file_name"], ensure_ascii=False)
+    lines = [
+        "---",
+        f"id: {meeting_id}",
+        f"date: {date_value}",
+        f"status: {status_override or meeting['status']}",
+        f"source_file: {source_file}",
+    ]
+    if meeting.get("duration_sec"):
+        lines.append(f"duration: {format_ts(meeting['duration_sec'])}")
+    lines.extend(["---", "", f"# {title}", ""])
+    if meeting.get("summary"):
+        lines.extend([meeting["summary"], ""])
+    else:
+        lines.extend(["> Конспект пока не сформирован.", ""])
+    if meeting.get("error"):
+        lines.extend([f"> Примечание: {meeting['error']}", ""])
+    lines.extend(["## Расшифровка", ""])
+    for segment in segments:
+        speaker = segment.get("speaker") or ""
+        display = speaker_names.get(speaker, speaker)
+        start = segment.get("start", segment.get("start_sec", 0))
+        prefix = f"[{format_ts(start)}]"
+        if display:
+            lines.append(f"**{display}** {prefix}  ")
+        else:
+            lines.append(f"{prefix}  ")
+        lines.append(segment["text"])
+        lines.append("")
+    content = "\n".join(lines).strip() + "\n"
+    directory = ensure_private_dir(Path(config["library_dir"]).expanduser())
+    path = directory / f"{date_value}_{slugify(title)}_{meeting_id}.md"
+    atomic_write_text(path, content, 0o600)
+    old_path = meeting.get("markdown_path")
+    db.set_markdown_path(config, meeting_id, str(path))
+    if old_path and Path(old_path) != path:
+        try:
+            Path(old_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return str(path)
+
+
+def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
+    meeting_id = int(meeting["id"])
+    source = Path(meeting["source_path"])
+    try:
+        if not source.exists():
+            raise FileNotFoundError(f"файл не найден: {source}")
+        file_hash = sha256_file(source)
+        duplicate = db.find_done_by_hash(config, file_hash, meeting_id)
+        if duplicate is not None:
+            db.mark_duplicate(
+                config,
+                meeting_id,
+                f"Копия уже обработанной встречи #{duplicate['id']}",
+            )
+            return
+        db.update_file_info(config, meeting_id, file_hash)
+        logger.info("Читаю аудио: %s", source)
+        audio = decode_audio(source)
+        duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
+        logger.info("Длительность: %s", format_ts(duration))
+        logger.info("Распознаю речь моделью %s", config["whisper_model"])
+        segments, language, used_device = transcribe(config, audio)
+        if not segments:
+            raise RuntimeError("речь не распознана")
+        warnings: list[str] = []
+        if config.get("diarization_enabled"):
+            try:
+                logger.info("Разделяю спикеров")
+                turns = diarize(config, audio)
+                assign_speakers(segments, turns)
+            except Exception as exc:
+                logger.warning("Диаризация не выполнена: %s", exc)
+                warnings.append(f"Диаризация не выполнена: {exc}")
+        del audio
+        gc.collect()
+        transcript = build_transcript_text(segments)
+        chunks = build_chunks(segments, int(config.get("chunk_chars", 1400)))
+        db.save_transcription(
+            config,
+            meeting_id,
+            segments,
+            chunks,
+            transcript,
+            duration,
+            language,
+        )
+        _add_embeddings(config, chunks)
+        db.save_chunk_embeddings(config, meeting_id, chunks)
+        summary_error = None
+        try:
+            logger.info("Формирую конспект моделью %s", config["llm_model"])
+            summary = summarize_segments(config, segments)
+            db.save_summary(
+                config,
+                meeting_id,
+                summary["markdown"],
+                summary["decisions"],
+                summary["tasks"],
+                summary["participants"],
+            )
+        except Exception as exc:
+            logger.exception("Не удалось сформировать конспект")
+            summary_error = f"Конспект не сформирован: {exc}"
+            warnings.append(summary_error)
+        markdown_path = write_markdown(config, meeting_id, status_override="done")
+        db.finish_meeting(
+            config,
+            meeting_id,
+            markdown_path,
+            "; ".join(warnings) if warnings else None,
+        )
+        logger.info("Готово: %s (устройство %s)", source.name, used_device)
+    except Exception as exc:
+        logger.exception("Ошибка обработки встречи #%s", meeting_id)
+        db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}")
+
+
+def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
+    meeting_id = int(meeting["id"])
+    try:
+        current = db.get_meeting(config, meeting_id)
+        if (
+            current is None
+            or current["status"] != "done"
+            or int(current.get("needs_resummary") or 0) != 2
+        ):
+            return
+        segments = db.get_segments(config, meeting_id)
+        if not segments:
+            raise RuntimeError("нет сохранённой расшифровки")
+        speaker_names = json.loads(meeting.get("speaker_names") or "{}")
+        summary = summarize_segments(config, segments, speaker_names)
+        db.save_summary(
+            config,
+            meeting_id,
+            summary["markdown"],
+            summary["decisions"],
+            summary["tasks"],
+            summary["participants"],
+        )
+        markdown_path = write_markdown(config, meeting_id, status_override="done")
+        if db.finish_meeting(config, meeting_id, markdown_path):
+            logger.info("Конспект пересобран для встречи #%s", meeting_id)
+    except Exception as exc:
+        logger.exception("Ошибка пересборки конспекта #%s", meeting_id)
+        try:
+            current = db.get_meeting(config, meeting_id)
+            if current is not None:
+                decisions = json.loads(current.get("decisions") or "[]")
+                tasks = json.loads(current.get("tasks") or "[]")
+                participants = json.loads(current.get("participants") or "[]")
+                db.save_summary(
+                    config,
+                    meeting_id,
+                    current.get("summary") or "",
+                    decisions,
+                    tasks,
+                    participants,
+                    error=f"Конспект не пересобран: {exc}",
+                )
+                write_markdown(config, meeting_id)
+        except Exception:
+            logger.exception("Не удалось восстановить конспект #%s", meeting_id)
+    finally:
+        try:
+            db.finish_resummary(config, meeting_id)
+        except Exception:
+            logger.exception("Не удалось снять флаг пересборки #%s", meeting_id)

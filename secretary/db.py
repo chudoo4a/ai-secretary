@@ -1,0 +1,791 @@
+from __future__ import annotations
+
+import fcntl
+import json
+import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable
+
+from .config import ROOT, ensure_dirs
+from .utils import secure_chmod
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class _Connection(sqlite3.Connection):
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc, traceback)
+        finally:
+            self.close()
+
+
+def connect(config: dict[str, Any]) -> sqlite3.Connection:
+    db_path = Path(config["db_path"]).expanduser()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30, factory=_Connection)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    secure_chmod(db_path, 0o600)
+    return conn
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meetings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_path TEXT NOT NULL,
+    source_fingerprint TEXT NOT NULL UNIQUE,
+    file_name TEXT NOT NULL,
+    file_hash TEXT,
+    file_size INTEGER,
+    file_mtime REAL,
+    title TEXT NOT NULL DEFAULT '',
+    meeting_date TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    duration_sec REAL,
+    language TEXT,
+    transcript TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    decisions TEXT NOT NULL DEFAULT '[]',
+    tasks TEXT NOT NULL DEFAULT '[]',
+    participants TEXT NOT NULL DEFAULT '[]',
+    speaker_names TEXT NOT NULL DEFAULT '{}',
+    markdown_path TEXT,
+    error TEXT,
+    needs_resummary INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_meetings_status ON meetings(status);
+CREATE INDEX IF NOT EXISTS idx_meetings_date ON meetings(meeting_date);
+CREATE INDEX IF NOT EXISTS idx_meetings_hash ON meetings(file_hash);
+
+CREATE TABLE IF NOT EXISTS segments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    start_sec REAL NOT NULL,
+    end_sec REAL NOT NULL,
+    speaker TEXT,
+    text TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_segments_meeting ON segments(meeting_id, start_sec);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    start_sec REAL NOT NULL,
+    end_sec REAL NOT NULL,
+    speaker TEXT,
+    text TEXT NOT NULL,
+    embedding TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_meeting ON chunks(meeting_id, start_sec);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    text,
+    content='chunks',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    period TEXT,
+    content TEXT NOT NULL,
+    path TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+SCHEMA_VERSION = 1
+MIGRATIONS: list[tuple[int, str]] = []
+_INITIALIZED: set[str] = set()
+
+
+def init_db(config: dict[str, Any]) -> None:
+    ensure_dirs(config)
+    db_path = str(Path(config["db_path"]).expanduser().resolve())
+    if db_path in _INITIALIZED:
+        return
+    lock_path = ROOT / ".db-init.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+", encoding="utf-8")
+    secure_chmod(lock_path, 0o600)
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if db_path in _INITIALIZED:
+            return
+        with connect(config) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"База создана более новой версией ({version} > {SCHEMA_VERSION})"
+                )
+            for target, migration in MIGRATIONS:
+                if version < target:
+                    conn.executescript(migration)
+                    conn.execute(f"PRAGMA user_version = {int(target)}")
+                    version = target
+            conn.executescript(SCHEMA)
+            if version < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+        _INITIALIZED.add(db_path)
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    return dict(row) if row is not None else None
+
+
+def _rows(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
+    return [dict(row) for row in rows]
+
+
+def kv_set(config: dict[str, Any], key: str, value: str) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "INSERT INTO kv(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+
+def kv_get(config: dict[str, Any], key: str) -> str | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def worker_status(config: dict[str, Any]) -> dict[str, Any]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM kv WHERE key IN "
+            "('worker_heartbeat', 'worker_state', 'worker_pid', 'last_scan')"
+        ).fetchall()
+    data = {row["key"]: row["value"] for row in rows}
+    return {
+        "heartbeat": data.get("worker_heartbeat"),
+        "state": data.get("worker_state", ""),
+        "pid": data.get("worker_pid"),
+        "last_scan": data.get("last_scan"),
+    }
+
+
+def has_fingerprint(config: dict[str, Any], source_fingerprint: str) -> bool:
+    with connect(config) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM meetings WHERE source_fingerprint=?",
+            (source_fingerprint,),
+        ).fetchone()
+    return row is not None
+
+
+def insert_scanned(
+    config: dict[str, Any],
+    path: Path,
+    source_fingerprint: str,
+    size: int,
+    mtime: float,
+    title: str,
+    meeting_date: str,
+) -> int | None:
+    created = now_iso()
+    with connect(config) as conn:
+        try:
+            cursor = conn.execute(
+                "INSERT INTO meetings("
+                "source_path, source_fingerprint, file_name, file_size, file_mtime, "
+                "title, meeting_date, status, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (
+                    str(path.resolve()),
+                    source_fingerprint,
+                    path.name,
+                    size,
+                    mtime,
+                    title,
+                    meeting_date,
+                    created,
+                    created,
+                ),
+            )
+            return int(cursor.lastrowid)
+        except sqlite3.IntegrityError:
+            return None
+
+
+def get_meeting(config: dict[str, Any], meeting_id: int) -> dict[str, Any] | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+    return _row(row)
+
+
+def find_done_by_hash(
+    config: dict[str, Any], file_hash: str, exclude_id: int
+) -> dict[str, Any] | None:
+    with connect(config) as conn:
+        row = conn.execute(
+            "SELECT * FROM meetings WHERE file_hash=? AND id<>? AND status='done' "
+            "ORDER BY id LIMIT 1",
+            (file_hash, exclude_id),
+        ).fetchone()
+    return _row(row)
+
+
+def update_file_info(
+    config: dict[str, Any], meeting_id: int, file_hash: str
+) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET file_hash=?, updated_at=? WHERE id=?",
+            (file_hash, now_iso(), meeting_id),
+        )
+
+
+def claim_next_queued(config: dict[str, Any]) -> dict[str, Any] | None:
+    conn = connect(config)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM meetings WHERE status='queued' ORDER BY created_at, id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        conn.execute(
+            "UPDATE meetings SET status='processing', error=NULL, started_at=?, updated_at=? "
+            "WHERE id=?",
+            (now_iso(), now_iso(), row["id"]),
+        )
+        conn.commit()
+        result = dict(row)
+        result["status"] = "processing"
+        return result
+    finally:
+        conn.close()
+
+
+def claim_resummary(config: dict[str, Any]) -> dict[str, Any] | None:
+    conn = connect(config)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM meetings WHERE needs_resummary=1 AND status='done' "
+            "ORDER BY updated_at, id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        conn.execute(
+            "UPDATE meetings SET needs_resummary=2, error=NULL, updated_at=? WHERE id=?",
+            (now_iso(), row["id"]),
+        )
+        conn.commit()
+        result = dict(row)
+        result["needs_resummary"] = 2
+        return result
+    finally:
+        conn.close()
+
+
+def finish_resummary(config: dict[str, Any], meeting_id: int) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET needs_resummary=0, updated_at=? WHERE id=?",
+            (now_iso(), meeting_id),
+        )
+
+
+def recover_processing(config: dict[str, Any]) -> int:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET status='queued', error='Обработка была прервана, запущена заново', "
+            "updated_at=? WHERE status='processing'",
+            (now_iso(),),
+        )
+        conn.execute(
+            "UPDATE meetings SET needs_resummary=1, updated_at=? "
+            "WHERE needs_resummary=2 AND status='done'",
+            (now_iso(),),
+        )
+        return int(cursor.rowcount)
+
+
+def save_transcription(
+    config: dict[str, Any],
+    meeting_id: int,
+    segments: list[dict[str, Any]],
+    chunks: list[dict[str, Any]],
+    transcript: str,
+    duration_sec: float,
+    language: str,
+) -> None:
+    with connect(config) as conn:
+        conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
+        conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
+        conn.executemany(
+            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) "
+            "VALUES(?, ?, ?, ?, ?)",
+            [
+                (
+                    meeting_id,
+                    float(segment["start"]),
+                    float(segment["end"]),
+                    segment.get("speaker") or "",
+                    segment["text"],
+                )
+                for segment in segments
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    meeting_id,
+                    float(chunk["start"]),
+                    float(chunk["end"]),
+                    chunk.get("speaker") or "",
+                    chunk["text"],
+                    chunk.get("embedding"),
+                )
+                for chunk in chunks
+            ],
+        )
+        conn.execute(
+            "UPDATE meetings SET transcript=?, duration_sec=?, language=?, updated_at=? WHERE id=?",
+            (transcript, duration_sec, language, now_iso(), meeting_id),
+        )
+
+
+def save_summary(
+    config: dict[str, Any],
+    meeting_id: int,
+    summary_markdown: str,
+    decisions: list[str],
+    tasks: list[str],
+    participants: list[str],
+    error: str | None = None,
+) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET summary=?, decisions=?, tasks=?, participants=?, error=?, "
+            "updated_at=? WHERE id=?",
+            (
+                summary_markdown,
+                json.dumps(decisions, ensure_ascii=False),
+                json.dumps(tasks, ensure_ascii=False),
+                json.dumps(participants, ensure_ascii=False),
+                error,
+                now_iso(),
+                meeting_id,
+            ),
+        )
+
+
+def finish_meeting(
+    config: dict[str, Any],
+    meeting_id: int,
+    markdown_path: str,
+    error: str | None = None,
+) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET status='done', markdown_path=?, error=?, finished_at=?, "
+            "needs_resummary=0, updated_at=? WHERE id=? "
+            "AND status IN ('processing', 'done')",
+            (markdown_path, error, now_iso(), now_iso(), meeting_id),
+        )
+        return cursor.rowcount > 0
+
+
+def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET status='duplicate', error=?, finished_at=?, "
+            "needs_resummary=0, updated_at=? WHERE id=? AND status='processing'",
+            (message, now_iso(), now_iso(), meeting_id),
+        )
+        return cursor.rowcount > 0
+
+
+def fail_meeting(config: dict[str, Any], meeting_id: int, error: str) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET status='error', error=?, finished_at=?, "
+            "needs_resummary=0, updated_at=? WHERE id=? AND status='processing'",
+            (error[:5000], now_iso(), now_iso(), meeting_id),
+        )
+        return cursor.rowcount > 0
+
+
+def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET markdown_path=?, updated_at=? WHERE id=?",
+            (path, now_iso(), meeting_id),
+        )
+
+
+def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
+    with connect(config) as conn:
+        row = conn.execute(
+            "SELECT status, needs_resummary FROM meetings WHERE id=?", (meeting_id,)
+        ).fetchone()
+        if (
+            row is None
+            or row["status"] not in {"done", "error", "duplicate"}
+            or int(row["needs_resummary"] or 0) != 0
+        ):
+            return False
+        clear_hash = row["status"] == "duplicate"
+        conn.execute(
+            "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, "
+            "file_hash=CASE WHEN ? THEN NULL ELSE file_hash END, "
+            "started_at=NULL, finished_at=NULL, updated_at=? WHERE id=?",
+            (1 if clear_hash else 0, now_iso(), meeting_id),
+        )
+        return True
+
+
+def set_needs_resummary(config: dict[str, Any], meeting_id: int) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET needs_resummary=1, updated_at=? "
+            "WHERE id=? AND status='done' AND needs_resummary=0",
+            (now_iso(), meeting_id),
+        )
+        return cursor.rowcount > 0
+
+
+def list_meetings(
+    config: dict[str, Any],
+    statuses: list[str] | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if statuses:
+        clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
+        params.extend(statuses)
+    if date_from:
+        clauses.append("meeting_date >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("meeting_date <= ?")
+        params.append(date_to)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    params.append(limit)
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM meetings"
+            + where
+            + " ORDER BY COALESCE(meeting_date, created_at) DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return _rows(rows)
+
+
+def find_meetings(config: dict[str, Any], query: str, limit: int = 50) -> list[dict[str, Any]]:
+    terms = _fts_terms(query)
+    results: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    if terms:
+        match = " OR ".join(f'"{term}"*' for term in terms)
+        with connect(config) as conn:
+            rows = conn.execute(
+                "SELECT m.* FROM chunks_fts "
+                "JOIN chunks c ON c.id=chunks_fts.rowid "
+                "JOIN meetings m ON m.id=c.meeting_id "
+                "WHERE chunks_fts MATCH ? AND m.status='done' "
+                "ORDER BY bm25(chunks_fts) LIMIT ?",
+                (match, max(limit * 5, 50)),
+            ).fetchall()
+        for row in rows:
+            data = dict(row)
+            if data["id"] in seen:
+                continue
+            results.append(data)
+            seen.add(data["id"])
+            if len(results) >= limit:
+                break
+    needle = query.casefold().strip()
+    if needle:
+        with connect(config) as conn:
+            rows = conn.execute(
+                "SELECT * FROM meetings WHERE status='done' "
+                "ORDER BY COALESCE(meeting_date, created_at) DESC, id DESC LIMIT ?",
+                (max(limit * 10, 200),),
+            ).fetchall()
+        for row in rows:
+            data = dict(row)
+            if data["id"] in seen:
+                continue
+            if needle in (data.get("title") or "").casefold():
+                results.append(data)
+                seen.add(data["id"])
+                if len(results) >= limit:
+                    break
+    return results[:limit]
+
+
+def get_segments(config: dict[str, Any], meeting_id: int) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM segments WHERE meeting_id=? ORDER BY start_sec, id",
+            (meeting_id,),
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_segment_speakers(config: dict[str, Any], meeting_id: int) -> list[str]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT speaker FROM segments WHERE meeting_id=? AND speaker<>'' "
+            "ORDER BY speaker",
+            (meeting_id,),
+        ).fetchall()
+    return [row["speaker"] for row in rows]
+
+
+def update_metadata(
+    config: dict[str, Any],
+    meeting_id: int,
+    title: str,
+    meeting_date: str,
+    participants: list[str],
+    speaker_names: dict[str, str],
+) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET title=?, meeting_date=?, participants=?, speaker_names=?, "
+            "updated_at=? WHERE id=? AND status='done' AND needs_resummary=0",
+            (
+                title,
+                meeting_date,
+                json.dumps(participants, ensure_ascii=False),
+                json.dumps(speaker_names, ensure_ascii=False),
+                now_iso(),
+                meeting_id,
+            ),
+        )
+        return cursor.rowcount > 0
+
+
+STOPWORDS = {
+    "что", "как", "где", "когда", "кто", "чем", "это", "для", "или", "при",
+    "без", "над", "под", "про", "все", "всё", "его", "она", "они", "оно",
+    "the", "and", "for", "with", "from", "that", "this",
+}
+
+
+FTS_OPERATORS = {"and", "or", "not", "near"}
+
+
+def _fts_terms(query: str) -> list[str]:
+    terms = [
+        term
+        for term in re.findall(r"[^\W_]+", query, flags=re.UNICODE)
+        if term.casefold() not in FTS_OPERATORS
+    ]
+    filtered = [
+        term
+        for term in terms
+        if len(term) >= 3 and term.casefold() not in STOPWORDS
+    ]
+    return (filtered or terms)[:16]
+
+
+def search_chunks(
+    config: dict[str, Any],
+    query: str,
+    limit: int = 8,
+    meeting_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, Any]]:
+    terms = _fts_terms(query)
+    if not terms:
+        return []
+    match = " OR ".join(f'"{term}"*' for term in terms)
+    clauses = ["chunks_fts MATCH ?", "m.status='done'"]
+    params: list[Any] = [match]
+    if meeting_id is not None:
+        clauses.append("c.meeting_id=?")
+        params.append(meeting_id)
+    if date_from:
+        clauses.append("m.meeting_date >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("m.meeting_date <= ?")
+        params.append(date_to)
+    params.append(limit)
+    sql = (
+        "SELECT c.id, c.meeting_id, c.start_sec, c.end_sec, c.speaker, c.text, "
+        "snippet(chunks_fts, 0, '[', ']', '…', 28) AS snippet, "
+        "m.title, m.meeting_date "
+        "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
+        "JOIN meetings m ON m.id=c.meeting_id "
+        "WHERE " + " AND ".join(clauses) + " "
+        "ORDER BY bm25(chunks_fts) LIMIT ?"
+    )
+    with connect(config) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return _rows(rows)
+
+
+def get_chunks_for_period(
+    config: dict[str, Any],
+    date_from: str | None,
+    date_to: str | None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    clauses = ["m.status='done'"]
+    params: list[Any] = []
+    if date_from:
+        clauses.append("m.meeting_date >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("m.meeting_date <= ?")
+        params.append(date_to)
+    params.append(limit)
+    sql = (
+        "WITH ranked AS ("
+        "SELECT c.id, c.meeting_id, c.start_sec, c.end_sec, c.speaker, c.text, "
+        "m.title, m.meeting_date, "
+        "ROW_NUMBER() OVER (PARTITION BY c.meeting_id ORDER BY c.start_sec, c.id) AS rn "
+        "FROM chunks c JOIN meetings m ON m.id=c.meeting_id "
+        "WHERE " + " AND ".join(clauses) + " "
+        ") SELECT id, meeting_id, start_sec, end_sec, speaker, text, title, meeting_date "
+        "FROM ranked ORDER BY COALESCE(meeting_date, '') DESC, rn LIMIT ?"
+    )
+    with connect(config) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return _rows(rows)
+
+
+def get_chunks_with_embeddings(
+    config: dict[str, Any],
+    limit: int = 20000,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses = ["m.status='done'", "c.embedding IS NOT NULL", "c.embedding<>''"]
+    params: list[Any] = []
+    if date_from:
+        clauses.append("m.meeting_date >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("m.meeting_date <= ?")
+        params.append(date_to)
+    params.append(limit)
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT c.id, c.meeting_id, c.start_sec, c.end_sec, c.speaker, c.text, "
+            "c.embedding, m.title, m.meeting_date "
+            "FROM chunks c JOIN meetings m ON m.id=c.meeting_id "
+            "WHERE " + " AND ".join(clauses) + " "
+            "ORDER BY c.id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return _rows(rows)
+
+
+def save_chunk_embeddings(
+    config: dict[str, Any], meeting_id: int, chunks: list[dict[str, Any]]
+) -> None:
+    with connect(config) as conn:
+        for chunk in chunks:
+            embedding = chunk.get("embedding")
+            if not embedding:
+                continue
+            conn.execute(
+                "UPDATE chunks SET embedding=? WHERE meeting_id=? AND start_sec=? "
+                "AND end_sec=? AND text=?",
+                (
+                    embedding,
+                    meeting_id,
+                    float(chunk["start"]),
+                    float(chunk["end"]),
+                    chunk["text"],
+                ),
+            )
+
+
+def insert_report(
+    config: dict[str, Any],
+    title: str,
+    kind: str,
+    period: str,
+    content: str,
+    path: str,
+) -> int:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "INSERT INTO reports(title, kind, period, content, path, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (title, kind, period, content, path, now_iso()),
+        )
+        return int(cursor.lastrowid)
+
+
+def list_reports(config: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT id, title, kind, period, path, created_at FROM reports "
+            "ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id=?", (report_id,)).fetchone()
+    return _row(row)
+
+
+def stats(config: dict[str, Any]) -> dict[str, int]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM meetings GROUP BY status"
+        ).fetchall()
+    data = {row["status"]: int(row["count"]) for row in rows}
+    data["total"] = sum(data.values())
+    return data

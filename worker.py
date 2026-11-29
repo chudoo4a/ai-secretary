@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import argparse
+import fcntl
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from secretary import db
+from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
+from secretary.pipeline import process_meeting, resummarize_meeting
+from secretary.scanner import FolderScanner
+from secretary.utils import atomic_write_text
+
+logger = logging.getLogger("worker")
+os.umask(0o077)
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class Heartbeat:
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+        self.state = {
+            "text": "Запуск",
+            "meeting_id": None,
+        }
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._beat()
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.thread.join(timeout=5)
+
+    def _beat(self) -> None:
+        try:
+            db.kv_set(self.config, "worker_heartbeat", now_iso())
+            db.kv_set(self.config, "worker_state", str(self.state["text"]))
+            db.kv_set(self.config, "worker_pid", str(os.getpid()))
+        except Exception:
+            logger.exception("Не удалось обновить heartbeat")
+
+    def _run(self) -> None:
+        while not self.stop_event.wait(5):
+            self._beat()
+
+
+def acquire_lock() -> Any:
+    lock_path = ROOT / ".worker.lock"
+    handle = lock_path.open("w", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+def write_pid() -> Path:
+    path = ROOT / ".worker.pid"
+    atomic_write_text(path, str(os.getpid()), 0o600)
+    return path
+
+
+def remove_pid(path: Path) -> None:
+    try:
+        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def guarded(label: str, action: Any) -> None:
+    try:
+        action()
+    except Exception:
+        logger.exception("Ошибка при завершении: %s", label)
+
+
+def process_queue(
+    config: dict[str, Any],
+    heartbeat: Heartbeat | None,
+    stop_event: threading.Event | None = None,
+) -> int:
+    processed = 0
+    while not (stop_event and stop_event.is_set()):
+        meeting = db.claim_next_queued(config)
+        if meeting is None:
+            break
+        if heartbeat is not None:
+            heartbeat.state["text"] = f"Обработка: {meeting['file_name']}"
+        logger.info("Взял в обработку #%s %s", meeting["id"], meeting["file_name"])
+        process_meeting(config, meeting)
+        processed += 1
+    while not (stop_event and stop_event.is_set()):
+        meeting = db.claim_resummary(config)
+        if meeting is None:
+            break
+        if heartbeat is not None:
+            heartbeat.state["text"] = f"Конспект: {meeting['file_name']}"
+        logger.info("Пересобираю конспект #%s", meeting["id"])
+        resummarize_meeting(config, meeting)
+        processed += 1
+    return processed
+
+
+def run_once() -> int:
+    config = load_config()
+    ensure_dirs(config)
+    lock = acquire_lock()
+    if lock is None:
+        logger.error("Обработчик уже запущен")
+        return 1
+    try:
+        db.init_db(config)
+    except Exception:
+        lock.close()
+        raise
+    pid_path = write_pid()
+    heartbeat = Heartbeat(config)
+    heartbeat.state["text"] = "Разовый запуск"
+    heartbeat.start()
+    try:
+        recovered = db.recover_processing(config)
+        if recovered:
+            logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        scanner = FolderScanner()
+        found = scanner.scan(config)
+        db.kv_set(config, "last_scan", now_iso())
+        logger.info("Новых файлов: %s", len(found))
+        processed = process_queue(config, heartbeat)
+        logger.info("Обработано задач: %s", processed)
+        return 0
+    finally:
+        heartbeat.state["text"] = "Остановлен"
+        guarded(
+            "состояние", lambda: db.kv_set(config, "worker_state", "Остановлен")
+        )
+        guarded("heartbeat", heartbeat.stop)
+        guarded("PID-файл", lambda: remove_pid(pid_path))
+        guarded("блокировка", lock.close)
+
+
+def run_migrate() -> int:
+    config = load_config()
+    ensure_dirs(config)
+    lock = acquire_lock()
+    if lock is None:
+        logger.error("Обработчик уже запущен")
+        return 1
+    try:
+        db.init_db(config)
+        logger.info("Схема базы проверена")
+        return 0
+    finally:
+        lock.close()
+
+
+def run_forever() -> int:
+    config = load_config()
+    ensure_dirs(config)
+    lock = acquire_lock()
+    if lock is None:
+        logger.error("Обработчик уже запущен")
+        return 1
+    try:
+        db.init_db(config)
+    except Exception:
+        lock.close()
+        raise
+    pid_path = write_pid()
+    heartbeat = Heartbeat(config)
+    heartbeat.start()
+    stop_event = threading.Event()
+    scanner = FolderScanner()
+
+    def handle_signal(signum: int, frame: Any) -> None:
+        logger.info("Получен сигнал %s, останавливаюсь", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    try:
+        recovered = db.recover_processing(config)
+        if recovered:
+            logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        while not stop_event.is_set():
+            try:
+                heartbeat.state["text"] = "Сканирую папку"
+                found = scanner.scan(config)
+                db.kv_set(config, "last_scan", now_iso())
+                for item in found:
+                    logger.info("Новый файл: #%s %s", item["id"], item["name"])
+                heartbeat.state["text"] = "Ожидание"
+                processed = process_queue(config, heartbeat, stop_event)
+                if processed == 0:
+                    stop_event.wait(float(config.get("worker_poll_seconds", 10)))
+            except Exception:
+                logger.exception("Ошибка основного цикла")
+                stop_event.wait(10)
+    finally:
+        heartbeat.state["text"] = "Остановлен"
+        guarded(
+            "состояние", lambda: db.kv_set(config, "worker_state", "Остановлен")
+        )
+        guarded("heartbeat", heartbeat.stop)
+        guarded("PID-файл", lambda: remove_pid(pid_path))
+        guarded("блокировка", lock.close)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Обработчик записей встреч")
+    parser.add_argument("--once", action="store_true", help="обработать очередь и выйти")
+    parser.add_argument("--migrate", action="store_true", help="проверить схему базы")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    try:
+        if args.once:
+            return run_once()
+        if args.migrate:
+            return run_migrate()
+        return run_forever()
+    except ConfigError as exc:
+        logger.error("Ошибка настроек: %s", exc)
+        return 1
+    except Exception:
+        logger.exception("Критическая ошибка обработчика")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
