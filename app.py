@@ -1112,7 +1112,13 @@ def render_settings(config: dict[str, Any]) -> None:
             min_value=512,
             max_value=1048576,
             step=1024,
-            value=clamped_int(config.get("llm_num_ctx"), 512, 1048576, 16384),
+            value=clamped_int(config.get("llm_num_ctx"), 512, 1048576, 8192),
+            help=(
+                "Рекомендации: 4096 — 6–8 ГБ RAM/VRAM, быстрые ответы; "
+                "8192 — баланс для 8–12 ГБ (рекомендуется); "
+                "16384 — 16+ ГБ или большая модель на CPU, выше риск нехватки памяти; "
+                "32768+ — только при достаточной VRAM/RAM и необходимости длинного контекста."
+            ),
         )
         llm_timeout = st.number_input(
             "Таймаут запроса к Ollama, секунд",
