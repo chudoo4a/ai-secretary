@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import os
 import tempfile
 import wave
 from pathlib import Path
@@ -135,14 +136,22 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
     token = config.get("hf_token") or ""
     if not token:
         raise RuntimeError("для диаризации нужен HF-токен в настройках")
+    previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
+    os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
     try:
-        pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1", token=token
-        )
-    except TypeError:
-        pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1", use_auth_token=token
-        )
+        try:
+            pipeline = Pipeline.from_pretrained(
+                "pyannote/speaker-diarization-3.1", token=token
+            )
+        except TypeError:
+            pipeline = Pipeline.from_pretrained(
+                "pyannote/speaker-diarization-3.1", use_auth_token=token
+            )
+    finally:
+        if previous is None:
+            os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+        else:
+            os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
     if torch.cuda.is_available():
         pipeline.to(torch.device("cuda"))
     handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)

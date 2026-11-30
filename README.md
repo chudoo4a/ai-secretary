@@ -31,6 +31,18 @@ ollama pull qwen2.5-coder:7b
 
 `ffmpeg` не требуется: аудио читается через PyAV.
 
+## Диаризация
+
+Для определения говорящих:
+
+```bash
+uv pip install --python .venv/bin/python -r requirements-optional.txt
+```
+
+Затем примите условия моделей `pyannote/speaker-diarization-3.1` и
+`pyannote/segmentation-3.0` на Hugging Face, создайте read-токен и укажите его
+в «Настройках» приложения. Включите «Разделять спикеров (pyannote)».
+
 ## Запуск
 
 ```bash
