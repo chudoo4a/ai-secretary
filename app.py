@@ -550,40 +550,28 @@ def render_library(config: dict[str, Any]) -> None:
     if "Без проекта" in grouped:
         ordered_keys.append("Без проекта")
 
-    lookup = {meeting["id"]: meeting_label(meeting) for meeting in meetings}
-    selected_default = meetings[0]["id"]
-    if "library_selected_id" not in st.session_state and meetings:
-        st.session_state["library_selected_id"] = selected_default
-    selected_id = st.selectbox(
-        "Встреча",
-        list(lookup),
-        index=list(lookup).index(st.session_state.get("library_selected_id", selected_default))
-        if st.session_state.get("library_selected_id", selected_default) in lookup
-        else 0,
-        format_func=lambda meeting_id: lookup.get(meeting_id, ""),
-        key="library_selected_select",
-    )
-    st.session_state["library_selected_id"] = selected_id
+    lookup = {int(m["id"]): m for m in meetings}
+    if "library_selected_id" not in st.session_state or int(st.session_state["library_selected_id"]) not in lookup:
+        st.session_state["library_selected_id"] = int(meetings[0]["id"])
+    selected_id = int(st.session_state["library_selected_id"])
 
-    for key in ordered_keys:
-        items = grouped[key]
-        label = f"{key} ({len(items)})"
-        expanded_project = project_arg == key or (project_arg is None and key != "Без проекта")
-        with st.expander(label, expanded=expanded_project):
+    st.sidebar.subheader("Дерево встреч")
+    for project_key in ordered_keys:
+        items = grouped[project_key]
+        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=True):
+            months: dict[str, list[dict[str, Any]]] = {}
             for m in items:
-                is_active = int(m["id"]) == int(selected_id)
-                with st.expander(meeting_label(m), expanded=is_active):
-                    if not is_active:
-                        if st.button("Открыть", key=f"open_meeting_{m['id']}"):
-                            st.session_state["library_selected_id"] = int(m["id"])
+                month = (m.get("meeting_date") or "без даты")[:7]
+                months.setdefault(month, []).append(m)
+            for month in sorted(months.keys(), reverse=True):
+                with st.sidebar.expander(f"🗓 {month} ({len(months[month])})", expanded=any(int(x["id"]) == selected_id for x in months[month])):
+                    for m in months[month]:
+                        mid = int(m["id"])
+                        title = m.get("title") or m["file_name"]
+                        prefix = "▶ " if mid == selected_id else ""
+                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                            st.session_state["library_selected_id"] = mid
                             st.rerun()
-                    summary = (m.get("summary") or "").strip()
-                    if summary:
-                        st.markdown(summary)
-                    else:
-                        st.info("Конспект ещё не сформирован.")
-                    if m.get("error"):
-                        st.warning(m["error"])
     meeting = db.get_meeting(config, selected_id)
     if meeting is None:
         st.error("Встреча не найдена")

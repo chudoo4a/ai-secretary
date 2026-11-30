@@ -87,7 +87,6 @@ class AppSmokeTests(unittest.TestCase):
         self.assertTrue(any("Спикеры" in t for t in titles))
 
     def test_library_shows_done_meeting(self) -> None:
-        # create done meeting
         src = Path(self.config["watch_dir"]) / "m.mp4"
         src.write_bytes(b"data")
         mid = db.insert_scanned(self.config, src, "fp1", src.stat().st_size, src.stat().st_mtime, "m", "2026-01-01")
@@ -101,16 +100,8 @@ class AppSmokeTests(unittest.TestCase):
         at = self._run()
         at.sidebar.radio[0].set_value("Библиотека").run()
         self.assertFalse(at.exception)
-        # dataframe or selectbox should include meeting
-        found = False
-        for df in at.dataframe:
-            try:
-                found = found or "m.mp4" in str(df.value)
-            except Exception:
-                pass
-        for sb in at.selectbox:
-            try:
-                found = found or any("m.mp4" in str(o) or "2026-01-01" in str(o) for o in sb.options)
-            except Exception:
-                pass
-        self.assertTrue(found)
+        sidebar_text = "\n".join(str(getattr(x, "label", "") or getattr(x, "value", "")) for x in list(at.sidebar.expander) + list(at.sidebar.button))
+        self.assertIn("Без проекта", sidebar_text)
+        self.assertIn("2026-01", sidebar_text)
+        main_text = "\n".join(str(getattr(x, "value", "")) for x in list(at.markdown) + list(at.subheader))
+        self.assertIn("Итог", main_text)

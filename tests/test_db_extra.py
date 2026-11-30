@@ -139,6 +139,23 @@ class DbExtraTests(unittest.TestCase):
         self.assertEqual(paths, [str(sample_path)])
         self.assertIsNone(db.get_speaker(self.config, sid))
 
+    def test_project_rules_assign_and_filter(self) -> None:
+        db.init_db(self.config)
+        self.config["project_rules"] = [{"name": "SSO", "pattern": "Эксплуатация SSO"}]
+        id1 = self._make_done("2026-11-30_Conference_Эксплуатация SSO", "2026-11-30", "текст sso")
+        id2 = self._make_done("Other meeting", "2026-11-29", "другое")
+        # emulate meetings created before rule existed
+        with db.connect(self.config) as conn:
+            conn.execute("UPDATE meetings SET project='', project_manual=0 WHERE id IN (?,?)", (id1, id2))
+        updated = db.apply_project_rules(self.config)
+        self.assertEqual(updated, 1)
+        m1 = db.get_meeting(self.config, id1)
+        m2 = db.get_meeting(self.config, id2)
+        self.assertEqual(m1["project"], "SSO")
+        self.assertEqual(m2["project"], "")
+        only_sso = db.list_meetings(self.config, project="SSO")
+        self.assertEqual([m["id"] for m in only_sso], [id1])
+
     def test_chat_messages_persist(self) -> None:
         db.init_db(self.config)
         self.assertEqual(db.list_chat_messages(self.config), [])
