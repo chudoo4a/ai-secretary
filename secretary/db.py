@@ -148,10 +148,20 @@ CREATE TABLE IF NOT EXISTS speaker_samples (
 );
 
 CREATE INDEX IF NOT EXISTS idx_speaker_samples_speaker ON speaker_samples(speaker_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    sources TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MIGRATIONS: list[tuple[int, str]] = []
 _INITIALIZED: set[str] = set()
 
@@ -870,6 +880,37 @@ def delete_speaker_sample(config: dict[str, Any], sample_id: int) -> str | None:
             return None
         conn.execute("DELETE FROM speaker_samples WHERE id=?", (sample_id,))
         return str(row["file_path"])
+
+
+def list_chat_messages(config: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT id, role, content, sources, created_at FROM chat_messages ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    items: list[dict[str, Any]] = []
+    for row in reversed(rows):
+        item = dict(row)
+        try:
+            item["sources"] = json.loads(item.get("sources") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            item["sources"] = []
+        items.append(item)
+    return items
+
+
+def add_chat_message(config: dict[str, Any], role: str, content: str, sources: list[dict[str, Any]] | None = None) -> int:
+    with connect(config) as conn:
+        cur = conn.execute(
+            "INSERT INTO chat_messages(role, content, sources, created_at) VALUES(?,?,?,?)",
+            (role, content, json.dumps(sources or [], ensure_ascii=False), now_iso()),
+        )
+        return int(cur.lastrowid)
+
+
+def clear_chat_messages(config: dict[str, Any]) -> None:
+    with connect(config) as conn:
+        conn.execute("DELETE FROM chat_messages")
 
 
 def insert_report(

@@ -837,8 +837,9 @@ def render_chat(config: dict[str, Any]) -> None:
         "Источники показываются под каждым ответом."
     )
     if "chat_messages" not in st.session_state:
-        st.session_state.chat_messages = []
+        st.session_state.chat_messages = db.list_chat_messages(config)
     if st.button("Очистить историю"):
+        db.clear_chat_messages(config)
         st.session_state.chat_messages = []
         st.rerun()
     for message in st.session_state.chat_messages:
@@ -849,10 +850,11 @@ def render_chat(config: dict[str, Any]) -> None:
                 with st.expander("Источники"):
                     for index, source in enumerate(sources, start=1):
                         st.caption(source_caption(source, index))
-                        st.text(source["text"][:1200])
+                        st.text(source.get("text", "")[:1200])
     prompt = st.chat_input("Спросите по встречам")
     if not prompt:
         return
+    db.add_chat_message(config, "user", prompt)
     st.session_state.chat_messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -889,8 +891,19 @@ def render_chat(config: dict[str, Any]) -> None:
                     for index, chunk in enumerate(chunks, start=1):
                         st.caption(source_caption(chunk, index))
                         st.text(chunk["text"][:1200])
+    stored_sources = [
+        {
+            "title": c.get("title"),
+            "meeting_date": c.get("meeting_date"),
+            "start_sec": c.get("start_sec"),
+            "end_sec": c.get("end_sec"),
+            "text": str(c.get("text", ""))[:1200],
+        }
+        for c in (chunks or [])
+    ]
+    db.add_chat_message(config, "assistant", answer, stored_sources)
     st.session_state.chat_messages.append(
-        {"role": "assistant", "content": answer, "sources": chunks if chunks else []}
+        {"role": "assistant", "content": answer, "sources": stored_sources}
     )
     st.rerun()
 

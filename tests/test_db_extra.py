@@ -138,3 +138,19 @@ class DbExtraTests(unittest.TestCase):
         paths = db.delete_speaker(self.config, sid)
         self.assertEqual(paths, [str(sample_path)])
         self.assertIsNone(db.get_speaker(self.config, sid))
+
+    def test_chat_messages_persist(self) -> None:
+        db.init_db(self.config)
+        self.assertEqual(db.list_chat_messages(self.config), [])
+        db.add_chat_message(self.config, "user", "вопрос")
+        db.add_chat_message(self.config, "assistant", "ответ", [{"title":"t","meeting_date":"2026-01-01","start_sec":0,"end_sec":1,"text":"x"}])
+        msgs = db.list_chat_messages(self.config)
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[1]["role"], "assistant")
+        self.assertEqual(msgs[1]["sources"][0]["title"], "t")
+        db.clear_chat_messages(self.config)
+        self.assertEqual(db.list_chat_messages(self.config), [])
+        for i in range(5):
+            db.add_chat_message(self.config, "user", f"q{i}")
+        msgs = db.list_chat_messages(self.config, limit=2)
+        self.assertEqual([m["content"] for m in msgs], ["q3", "q4"])
