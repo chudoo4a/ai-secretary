@@ -1050,23 +1050,42 @@ def render_settings(config: dict[str, Any]) -> None:
         st.error(model_error)
     with st.form("settings_form"):
         st.subheader("Папки")
-        watch_dir = st.text_input("Папка с записями TrueConf", value=config["watch_dir"])
-        library_dir = st.text_input("Папка библиотеки Markdown", value=config["library_dir"])
-        reports_dir = st.text_input("Папка отчётов", value=config["reports_dir"])
+        watch_dir = st.text_input(
+            "Папка с записями TrueConf",
+            value=config["watch_dir"],
+            help="Откуда worker берёт новые аудио/видео файлы. Для Windows в WSL указывайте /mnt/c/...",
+        )
+        library_dir = st.text_input(
+            "Папка библиотеки Markdown",
+            value=config["library_dir"],
+            help="Куда сохраняются Markdown-карточки встреч и образцы спикеров.",
+        )
+        reports_dir = st.text_input(
+            "Папка отчётов",
+            value=config["reports_dir"],
+            help="Куда сохраняются сгенерированные отчёты и инструкции.",
+        )
         db_path = st.text_input(
             "Файл базы SQLite",
             value=config["db_path"],
             disabled=True,
-            help="Путь к базе меняется в config.json при остановленном приложении.",
+            help="Главная БД встреч, очереди, чата и спикеров. Меняйте только при остановленном приложении через config.json.",
         )
-        models_dir = st.text_input("Папка моделей Whisper", value=config["models_dir"])
+        models_dir = st.text_input(
+            "Папка моделей Whisper",
+            value=config["models_dir"],
+            help="Локальный кэш моделей распознавания речи; ускоряет повторные запуски.",
+        )
         st.subheader("Распознавание")
         language = st.text_input(
-            "Язык (пусто — автоопределение)", value=config.get("language", "ru")
+            "Язык (пусто — автоопределение)",
+            value=config.get("language", "ru"),
+            help="Код языка для Whisper, например ru/en. Пусто — автоопределение, но фиксированный язык обычно стабильнее.",
         )
         whisper_model = st.text_input(
-            "Модель Whisper", value=config["whisper_model"],
-            help="large-v3 — лучшее качество; medium или small — быстрее на слабом железе",
+            "Модель Whisper",
+            value=config["whisper_model"],
+            help="Качество/скорость распознавания: tiny/base/small быстрее; medium баланс; large-v3 точнее, но требует больше VRAM/RAM.",
         )
         whisper_device = st.selectbox(
             "Устройство",
@@ -1074,15 +1093,17 @@ def render_settings(config: dict[str, Any]) -> None:
             index=["auto", "cuda", "cpu"].index(config.get("whisper_device", "auto"))
             if config.get("whisper_device", "auto") in ["auto", "cuda", "cpu"]
             else 0,
+            help="auto — выбрать GPU при наличии; cuda — принудительно GPU; cpu — надёжнее на слабой/занятой VRAM, но медленнее.",
         )
         whisper_compute_type = st.text_input(
             "Тип вычислений",
             value=config.get("whisper_compute_type", "int8_float16"),
-            help="int8_float16 экономит видеопамять; int8 — для CPU; auto — автоматически",
+            help="Точность вычислений Whisper: int8_float16 экономит VRAM на GPU; int8 для CPU; float16/auto — точнее/тяжелее.",
         )
         diarization_enabled = st.checkbox(
             "Разделять спикеров (pyannote)",
             value=bool(config.get("diarization_enabled")),
+            help="Включает определение голосовых сегментов SPEAKER_00/01/... Требует pyannote, torch, HF-токен и доступ к модели.",
         )
         hf_token_set = bool(config.get("hf_token"))
         hf_token = st.text_input(
@@ -1090,22 +1111,35 @@ def render_settings(config: dict[str, Any]) -> None:
             value="",
             type="password",
             placeholder="установлен" if hf_token_set else "не задан",
-            help="Оставьте пустым, чтобы не менять сохранённый токен.",
+            help="Токен Hugging Face для загрузки pyannote-моделей. Пустое поле не меняет сохранённый токен.",
         )
-        clear_hf_token = st.checkbox("Удалить сохранённый HF-токен")
+        clear_hf_token = st.checkbox(
+            "Удалить сохранённый HF-токен",
+            value=False,
+            help="Снимает сохранённый токен из config.json; diarization после этого работать не будет.",
+        )
         st.subheader("Ollama")
-        ollama_url = st.text_input("URL Ollama", value=config["ollama_url"])
-        llm_model = st.text_input("Модель для конспектов", value=config["llm_model"])
+        ollama_url = st.text_input(
+            "URL Ollama",
+            value=config["ollama_url"],
+            help="Адрес локального Ollama API. Обычно http://127.0.0.1:11434.",
+        )
+        llm_model = st.text_input(
+            "Модель для конспектов",
+            value=config["llm_model"],
+            help="Модель Ollama для конспектов/пересборки встреч. Нужна более точная и стабильная модель, скорость менее критична.",
+        )
         chat_model = st.text_input(
             "Модель для чата",
             value=config.get("chat_model") or config["llm_model"],
-            help="Быстрая модель для интерактивного чата; конспекты используют модель выше.",
+            help="Модель для интерактивного чата. Для быстрых ответов выбирайте лёгкую модель; для абстракций — 7B/8B при достаточной памяти.",
         )
         if models:
             st.caption("Установленные модели: " + ", ".join(models))
         embedding_model = st.text_input(
             "Модель эмбеддингов (пусто — поиск только по словам)",
             value=config.get("embedding_model", ""),
+            help="Опциональная модель эмбеддингов Ollama для семантического поиска/чата. Пусто — только FTS/лексический поиск.",
         )
         llm_num_ctx = st.number_input(
             "Контекст модели, токенов",
@@ -1114,10 +1148,9 @@ def render_settings(config: dict[str, Any]) -> None:
             step=1024,
             value=clamped_int(config.get("llm_num_ctx"), 512, 1048576, 8192),
             help=(
-                "Рекомендации: 4096 — 6–8 ГБ RAM/VRAM, быстрые ответы; "
-                "8192 — баланс для 8–12 ГБ (рекомендуется); "
-                "16384 — 16+ ГБ или большая модель на CPU, выше риск нехватки памяти; "
-                "32768+ — только при достаточной VRAM/RAM и необходимости длинного контекста."
+                "Размер контекстного окна Ollama. Больше — больше текста в запросе, но выше расход RAM/VRAM и задержка. "
+                "Рекомендации: 4096 — 6–8 ГБ; 8192 — баланс 8–12 ГБ (рекомендуется); "
+                "16384 — 16+ ГБ; 32768+ — только при достаточной памяти."
             ),
         )
         llm_timeout = st.number_input(
@@ -1126,6 +1159,7 @@ def render_settings(config: dict[str, Any]) -> None:
             max_value=86400,
             step=60,
             value=clamped_int(config.get("llm_timeout_seconds"), 10, 86400, 900),
+            help="Максимальное время ожидания ответа Ollama. Увеличивайте для больших конспектов/медленных моделей.",
         )
         st.subheader("Обработка")
         summary_chunk_chars = st.number_input(
@@ -1134,6 +1168,7 @@ def render_settings(config: dict[str, Any]) -> None:
             max_value=200000,
             step=1000,
             value=clamped_int(config.get("summary_chunk_chars"), 500, 200000, 16000),
+            help="На сколько символов делить транскрипт перед суммаризацией. Больше — меньше запросов, но выше риск не влезть в контекст.",
         )
         chunk_chars = st.number_input(
             "Размер фрагмента для поиска, символов",
@@ -1141,30 +1176,35 @@ def render_settings(config: dict[str, Any]) -> None:
             max_value=20000,
             step=100,
             value=clamped_int(config.get("chunk_chars"), 200, 20000, 1400),
+            help="Размер поисковых чанков в БД. Меньше — точнее ссылки, больше — больше контекста на чанк.",
         )
         chat_context_chunks = st.number_input(
             "Фрагментов в чате",
             min_value=1,
             max_value=200,
             value=clamped_int(config.get("chat_context_chunks"), 1, 200, 8),
+            help="Сколько найденных фрагментов передавать в чат. Больше — больше контекста, но медленнее и выше риск шума.",
         )
         report_context_chunks = st.number_input(
             "Фрагментов в отчёте",
             min_value=1,
             max_value=500,
             value=clamped_int(config.get("report_context_chunks"), 1, 500, 20),
+            help="Сколько фрагментов использовать для отчёта/сводки. Больше — шире охват, но дольше генерация.",
         )
         poll_seconds = st.number_input(
             "Интервал сканирования, секунд",
             min_value=1,
             max_value=3600,
             value=clamped_int(config.get("worker_poll_seconds"), 1, 3600, 10),
+            help="Как часто worker проверяет папку входящих файлов при отсутствии новых задач.",
         )
         stability_seconds = st.number_input(
             "Ждать стабильности файла, секунд",
             min_value=0,
             max_value=3600,
             value=clamped_int(config.get("file_stability_seconds"), 0, 3600, 20),
+            help="Защита от обработки ещё записываемого файла: файл берётся в работу только после паузы без изменений размера/mtime.",
         )
         st.subheader("Доступ")
         password_set = bool(config.get("ui_password"))
@@ -1173,9 +1213,13 @@ def render_settings(config: dict[str, Any]) -> None:
             value="",
             type="password",
             placeholder="установлен" if password_set else "без пароля",
-            help="Оставьте пустым, чтобы не менять текущий пароль.",
+            help="Устанавливает/меняет пароль входа в Streamlit UI. Пустое поле не меняет текущий пароль.",
         )
-        disable_password = st.checkbox("Отключить пароль")
+        disable_password = st.checkbox(
+            "Отключить пароль",
+            value=False,
+            help="Удаляет защиту паролем. Используйте только в доверенной локальной среде.",
+        )
         saved = st.form_submit_button("Сохранить настройки", type="primary")
         if saved:
             raw_db_path = db_path.strip()
@@ -1268,7 +1312,6 @@ def render_settings(config: dict[str, Any]) -> None:
         "ollama pull bge-m3, и укажите её в настройках. "
         "Эмбеддинги считаются при обработке новых записей."
     )
-
 
 try:
     config = load_config()
