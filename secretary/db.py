@@ -125,10 +125,33 @@ CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS speakers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    position TEXT NOT NULL DEFAULT '',
+    project TEXT NOT NULL DEFAULT '',
+    subordinates TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS speaker_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    speaker_id INTEGER NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT '',
+    duration_sec REAL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_speaker_samples_speaker ON speaker_samples(speaker_id, id);
 """
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MIGRATIONS: list[tuple[int, str]] = []
 _INITIALIZED: set[str] = set()
 
@@ -746,6 +769,107 @@ def save_chunk_embeddings(
                     chunk["text"],
                 ),
             )
+
+
+def speaker_samples_dir(config: dict[str, Any]) -> Path:
+    path = Path(config["library_dir"]).expanduser() / "speaker_samples"
+    path.mkdir(parents=True, exist_ok=True)
+    secure_chmod(path, 0o700)
+    return path
+
+
+def list_speakers(config: dict[str, Any]) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT s.*, COUNT(ss.id) AS sample_count "
+            "FROM speakers s LEFT JOIN speaker_samples ss ON ss.speaker_id=s.id "
+            "GROUP BY s.id ORDER BY s.full_name COLLATE NOCASE, s.id"
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_speaker(config: dict[str, Any], speaker_id: int) -> dict[str, Any] | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT * FROM speakers WHERE id=?", (speaker_id,)).fetchone()
+    return _row(row)
+
+
+def create_speaker(
+    config: dict[str, Any],
+    full_name: str,
+    position: str = "",
+    project: str = "",
+    subordinates: str = "",
+    notes: str = "",
+) -> int:
+    now = now_iso()
+    with connect(config) as conn:
+        cur = conn.execute(
+            "INSERT INTO speakers(full_name, position, project, subordinates, notes, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (full_name.strip(), position.strip(), project.strip(), subordinates.strip(), notes.strip(), now, now),
+        )
+        return int(cur.lastrowid)
+
+
+def update_speaker(
+    config: dict[str, Any],
+    speaker_id: int,
+    full_name: str,
+    position: str = "",
+    project: str = "",
+    subordinates: str = "",
+    notes: str = "",
+) -> bool:
+    with connect(config) as conn:
+        cur = conn.execute(
+            "UPDATE speakers SET full_name=?, position=?, project=?, subordinates=?, notes=?, updated_at=? WHERE id=?",
+            (full_name.strip(), position.strip(), project.strip(), subordinates.strip(), notes.strip(), now_iso(), speaker_id),
+        )
+        return cur.rowcount > 0
+
+
+def delete_speaker(config: dict[str, Any], speaker_id: int) -> list[str]:
+    with connect(config) as conn:
+        rows = conn.execute("SELECT file_path FROM speaker_samples WHERE speaker_id=?", (speaker_id,)).fetchall()
+        paths = [str(r["file_path"]) for r in rows]
+        conn.execute("DELETE FROM speakers WHERE id=?", (speaker_id,))
+    return paths
+
+
+def list_speaker_samples(config: dict[str, Any], speaker_id: int) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM speaker_samples WHERE speaker_id=? ORDER BY id DESC",
+            (speaker_id,),
+        ).fetchall()
+    return _rows(rows)
+
+
+def add_speaker_sample(
+    config: dict[str, Any],
+    speaker_id: int,
+    file_name: str,
+    file_path: str,
+    mime_type: str = "",
+    duration_sec: float | None = None,
+) -> int:
+    with connect(config) as conn:
+        cur = conn.execute(
+            "INSERT INTO speaker_samples(speaker_id, file_name, file_path, mime_type, duration_sec, created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (speaker_id, file_name, file_path, mime_type, duration_sec, now_iso()),
+        )
+        return int(cur.lastrowid)
+
+
+def delete_speaker_sample(config: dict[str, Any], sample_id: int) -> str | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT file_path FROM speaker_samples WHERE id=?", (sample_id,)).fetchone()
+        if row is None:
+            return None
+        conn.execute("DELETE FROM speaker_samples WHERE id=?", (sample_id,))
+        return str(row["file_path"])
 
 
 def insert_report(

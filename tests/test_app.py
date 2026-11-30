@@ -79,6 +79,13 @@ class AppSmokeTests(unittest.TestCase):
         msgs = [str(s.value) for s in at.success]
         self.assertTrue(any("Очередь пуста" in m for m in msgs))
 
+    def test_speakers_page_smoke(self) -> None:
+        at = self._run()
+        at.sidebar.radio[0].set_value("Спикеры").run()
+        self.assertFalse(at.exception)
+        titles = [str(t.value) for t in at.title]
+        self.assertTrue(any("Спикеры" in t for t in titles))
+
     def test_library_shows_done_meeting(self) -> None:
         # create done meeting
         src = Path(self.config["watch_dir"]) / "m.mp4"

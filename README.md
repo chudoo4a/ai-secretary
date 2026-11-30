@@ -13,6 +13,7 @@
 - Конспект через локальную Ollama.
 - SQLite + FTS5 для поиска, опциональные эмбеддинги для семантического поиска.
 - Отчёты за период и Markdown-файлы встреч.
+- Каталог спикеров: ФИО, должность, проект, подчиненные, голосовые образцы с прослушиванием (автосопоставление по голосу пока не включено).
 
 ## Требования
 
@@ -98,13 +99,13 @@ Markdown и отчёты создаются с приватными правам
 bash -n run.sh setup.sh
 ```
 
-Текущее покрытие автотестов (45 тестов):
+Текущее покрытие автотестов (47 тестов):
 
 - `tests/test_core.py` — утилиты, конфиг, сканер/очередь, транскрипция/FTS/Markdown, отчёты, retry/resummary guards, интеграция `process_meeting`.
-- `tests/test_app.py` — smoke AppTest: обзор, очередь, библиотека, настройки, отображение готовой встречи.
+- `tests/test_app.py` — smoke AppTest: обзор, очередь, библиотека, спикеры, настройки, отображение готовой встречи.
 - `tests/test_worker.py` — lock contention, PID, guarded, `process_queue`, `run_once`, `run_migrate`.
 - `tests/test_pipeline_llm.py` — `decode_audio`, `assign_speakers/build_chunks`, diarize env restore/mock, ошибки Ollama chat/embed.
-- `tests/test_db_extra.py` — `init_db` идемпотентность/конкурентность, `worker_status/kv`, `recover_processing`, фильтры дат/статусов.
+- `tests/test_db_extra.py` — `init_db` идемпотентность/конкурентность, `worker_status/kv`, `recover_processing`, фильтры дат/статусов, CRUD спикеров/образцов.
 
 ## Структура
 

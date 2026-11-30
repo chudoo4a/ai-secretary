@@ -36,7 +36,7 @@ from secretary.utils import (
 os.umask(0o077)
 st.set_page_config(page_title="ИИ-секретарь", layout="wide")
 
-PAGES = ["Обзор", "Очередь", "Библиотека", "Чат", "Отчёты", "Настройки"]
+PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Чат", "Отчёты", "Настройки"]
 
 
 def human_size(size: int | float | None) -> str:
@@ -677,6 +677,159 @@ def source_caption(chunk: dict[str, Any], index: int) -> str:
     return f"[{index}] {source_details(chunk)}"
 
 
+def _safe_speaker_sample_path(config: dict[str, Any], file_path: str) -> Path | None:
+    root = db.speaker_samples_dir(config).resolve()
+    try:
+        path = Path(file_path).expanduser().resolve()
+    except OSError:
+        return None
+    if path.is_relative_to(root):
+        return path
+    return None
+
+
+def _save_speaker_sample(config: dict[str, Any], speaker_id: int, upload) -> None:
+    samples_dir = db.speaker_samples_dir(config)
+    suffix = Path(upload.name).suffix.lower() or ".wav"
+    safe = slugify(Path(upload.name).stem) or "sample"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    target = samples_dir / f"speaker_{speaker_id}_{stamp}_{safe}{suffix}"
+    data = upload.getvalue()
+    max_bytes = 50 * 1024 * 1024
+    if len(data) > max_bytes:
+        raise ValueError("Файл образца слишком большой (лимит 50 МБ)")
+    target.write_bytes(data)
+    os.chmod(target, 0o600)
+    mime = upload.type or ""
+    try:
+        db.add_speaker_sample(config, speaker_id, upload.name, str(target), mime, None)
+    except Exception:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def render_speakers(config: dict[str, Any]) -> None:
+    st.title("Спикеры")
+    st.caption(
+        "Каталог голосовых образцов для будущего распознавания спикеров. "
+        "Автоматическое сопоставление по голосу пока не включено; сейчас можно хранить образцы и карточки."
+    )
+
+    with st.expander("Добавить спикера", expanded=False):
+        with st.form("add_speaker_form", clear_on_submit=True):
+            full_name = st.text_input("ФИО*")
+            position = st.text_input("Должность")
+            project = st.text_input("Проект")
+            subordinates = st.text_area("Подчиненные", height=80)
+            notes = st.text_area("Заметки", height=80)
+            submitted = st.form_submit_button("Сохранить спикера", type="primary")
+        if submitted:
+            if not full_name.strip():
+                st.error("Укажите ФИО")
+            else:
+                db.create_speaker(config, full_name, position, project, subordinates, notes)
+                st.success("Спикер добавлен")
+                st.rerun()
+
+    speakers = db.list_speakers(config)
+    if not speakers:
+        st.info("Пока нет спикеров. Добавьте первого выше.")
+        return
+
+    for speaker in speakers:
+        sid = int(speaker["id"])
+        title = f"{speaker['full_name']}"
+        if speaker.get("position"):
+            title += f" · {speaker['position']}"
+        title += f" · образцов: {speaker.get('sample_count', 0)}"
+        with st.expander(title, expanded=False):
+            with st.form(f"edit_speaker_{sid}"):
+                full_name = st.text_input("ФИО*", value=speaker.get("full_name") or "", key=f"fn_{sid}")
+                position = st.text_input("Должность", value=speaker.get("position") or "", key=f"pos_{sid}")
+                project = st.text_input("Проект", value=speaker.get("project") or "", key=f"pr_{sid}")
+                subordinates = st.text_area("Подчиненные", value=speaker.get("subordinates") or "", height=80, key=f"sub_{sid}")
+                notes = st.text_area("Заметки", value=speaker.get("notes") or "", height=80, key=f"note_{sid}")
+                c1, c2 = st.columns(2)
+                save = c1.form_submit_button("Сохранить", type="primary")
+                delete = c2.form_submit_button("Удалить спикера")
+            if save:
+                if not full_name.strip():
+                    st.error("ФИО не может быть пустым")
+                else:
+                    db.update_speaker(config, sid, full_name, position, project, subordinates, notes)
+                    st.success("Сохранено")
+                    st.rerun()
+            if delete:
+                paths = db.delete_speaker(config, sid)
+                removed = 0
+                for p in paths:
+                    spath = _safe_speaker_sample_path(config, p)
+                    if spath is None:
+                        continue
+                    try:
+                        spath.unlink(missing_ok=True)
+                        removed += 1
+                    except OSError:
+                        pass
+                st.success(f"Спикер удалён, файлов удалено: {removed}")
+                st.rerun()
+
+            st.subheader("Образцы голоса")
+            uploads = st.file_uploader(
+                "Добавить образцы (wav/mp3/m4a/ogg/flac/webm)",
+                type=["wav", "mp3", "m4a", "ogg", "flac", "webm", "mp4"],
+                accept_multiple_files=True,
+                key=f"upload_{sid}",
+            )
+            if uploads and st.button("Загрузить образцы", key=f"upload_btn_{sid}"):
+                errors: list[str] = []
+                saved = 0
+                for up in uploads:
+                    try:
+                        _save_speaker_sample(config, sid, up)
+                        saved += 1
+                    except Exception as exc:
+                        errors.append(f"{up.name}: {exc}")
+                if saved:
+                    st.success(f"Загружено образцов: {saved}")
+                for err in errors:
+                    st.error(err)
+                if saved:
+                    st.rerun()
+
+            samples = db.list_speaker_samples(config, sid)
+            if not samples:
+                st.caption("Образцов пока нет.")
+            for sample in samples:
+                spath = _safe_speaker_sample_path(config, str(sample.get("file_path") or ""))
+                cols = st.columns([4, 1])
+                with cols[0]:
+                    st.write(f"**{sample['file_name']}**")
+                    if spath is None:
+                        st.warning("Файл образца вне каталога образцов и не будет воспроизведён")
+                    elif spath.exists():
+                        try:
+                            st.audio(spath.read_bytes())
+                        except Exception as exc:
+                            st.warning(f"Не удалось воспроизвести: {exc}")
+                    else:
+                        st.warning("Файл образца не найден на диске")
+                with cols[1]:
+                    if st.button("Удалить", key=f"del_sample_{sample['id']}"):
+                        fpath = db.delete_speaker_sample(config, int(sample["id"]))
+                        if fpath:
+                            safe_path = _safe_speaker_sample_path(config, fpath)
+                            if safe_path is not None:
+                                try:
+                                    safe_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                        st.rerun()
+
+
 def render_chat(config: dict[str, Any]) -> None:
     st.title("Чат по библиотеке")
     st.caption(
@@ -1103,6 +1256,8 @@ elif page == "Очередь":
     render_queue(config)
 elif page == "Библиотека":
     render_library(config)
+elif page == "Спикеры":
+    render_speakers(config)
 elif page == "Чат":
     render_chat(config)
 elif page == "Отчёты":
