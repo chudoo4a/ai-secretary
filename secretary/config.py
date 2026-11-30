@@ -28,7 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "models_dir": str(ROOT / "models"),
     "db_path": str(ROOT / "secretary.db"),
     "language": "ru",
-    "whisper_model": "large-v3",
+    "whisper_model": "medium",
     "whisper_device": "auto",
     "whisper_compute_type": "int8_float16",
     "diarization_enabled": False,
