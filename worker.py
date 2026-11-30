@@ -91,6 +91,14 @@ def guarded(label: str, action: Any) -> None:
         logger.exception("Ошибка при завершении: %s", label)
 
 
+def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: str, progress: int, meeting_id: int | None = None) -> None:
+    if heartbeat is not None:
+        heartbeat.state["text"] = stage
+    db.kv_set(config, "worker_stage", stage)
+    db.kv_set(config, "worker_progress", str(int(progress)))
+    db.kv_set(config, "worker_meeting_id", "" if meeting_id is None else str(meeting_id))
+
+
 def process_queue(
     config: dict[str, Any],
     heartbeat: Heartbeat | None,
@@ -101,20 +109,41 @@ def process_queue(
         meeting = db.claim_next_queued(config)
         if meeting is None:
             break
+        name = meeting["file_name"]
         if heartbeat is not None:
-            heartbeat.state["text"] = f"Обработка: {meeting['file_name']}"
-        logger.info("Взял в обработку #%s %s", meeting["id"], meeting["file_name"])
-        process_meeting(config, meeting)
+            heartbeat.state["text"] = f"Обработка: {name}"
+        logger.info("Взял в обработку #%s %s", meeting["id"], name)
+        def cb(stage: str, progress: int, meeting_id: int) -> None:
+            _set_progress(config, heartbeat, f"{stage}: {name}", progress, meeting_id)
+        _set_progress(config, heartbeat, f"Подготовка: {name}", 1, int(meeting["id"]))
+        process_meeting(config, meeting, progress_cb=cb)
+        done = db.get_meeting(config, int(meeting["id"]))
+        if done and done.get("status") == "done":
+            db.kv_set(config, "worker_last_done_id", str(done["id"]))
+            db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
+            _set_progress(config, heartbeat, f"Готово: {name}", 100, int(meeting["id"]))
+        else:
+            err = (done or {}).get("error") or "ошибка обработки"
+            _set_progress(config, heartbeat, f"Ошибка: {name}", 100, int(meeting["id"]))
+            db.kv_set(config, "worker_last_error", str(err)[:500])
         processed += 1
     while not (stop_event and stop_event.is_set()):
         meeting = db.claim_resummary(config)
         if meeting is None:
             break
+        name = meeting["file_name"]
         if heartbeat is not None:
-            heartbeat.state["text"] = f"Конспект: {meeting['file_name']}"
+            heartbeat.state["text"] = f"Конспект: {name}"
         logger.info("Пересобираю конспект #%s", meeting["id"])
+        _set_progress(config, heartbeat, f"Пересборка конспекта: {name}", 50, int(meeting["id"]))
         resummarize_meeting(config, meeting)
+        done = db.get_meeting(config, int(meeting["id"]))
+        if done and not done.get("error"):
+            db.kv_set(config, "worker_last_done_id", str(done["id"]))
+            db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
+            _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
         processed += 1
+    _set_progress(config, heartbeat, "Ожидание", 0, None)
     return processed
 
 

@@ -378,10 +378,24 @@ def write_markdown(
     return str(path)
 
 
-def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
+def process_meeting(
+    config: dict[str, Any],
+    meeting: dict[str, Any],
+    progress_cb: Any | None = None,
+) -> None:
     meeting_id = int(meeting["id"])
+
+    def report(stage: str, progress: int) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(stage, progress, meeting_id)
+        except Exception:
+            logger.exception("Не удалось обновить прогресс #%s", meeting_id)
+
     source = Path(meeting["source_path"])
     try:
+        report("Проверка файла", 5)
         if not source.exists():
             raise FileNotFoundError(f"файл не найден: {source}")
         stat_before = source.stat()
@@ -423,6 +437,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
                 )
                 return
         db.update_file_info(config, meeting_id, file_hash)
+        report("Чтение аудио", 15)
         logger.info("Читаю аудио: %s", source)
         audio = decode_audio(source)
         stat_decoded = source.stat()
@@ -433,6 +448,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
             raise RuntimeError("файл изменился во время обработки; повторите сканирование")
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
         logger.info("Длительность: %s", format_ts(duration))
+        report("Распознавание речи", 35)
         logger.info("Распознаю речь моделью %s", config["whisper_model"])
         segments, language, used_device = transcribe(config, audio)
         if not segments:
@@ -440,6 +456,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
         warnings: list[str] = []
         if config.get("diarization_enabled"):
             try:
+                report("Разделение спикеров", 55)
                 logger.info("Разделяю спикеров")
                 turns = diarize(config, audio)
                 assign_speakers(segments, turns)
@@ -448,6 +465,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
                 warnings.append(f"Диаризация не выполнена: {exc}")
         del audio
         gc.collect()
+        report("Сохранение расшифровки", 70)
         transcript = build_transcript_text(segments)
         chunks = build_chunks(segments, int(config.get("chunk_chars", 1400)))
         db.save_transcription(
@@ -463,6 +481,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
         db.save_chunk_embeddings(config, meeting_id, chunks)
         summary_error = None
         try:
+            report("Формирование конспекта", 85)
             logger.info("Формирую конспект моделью %s", config["llm_model"])
             summary = summarize_segments(config, segments)
             db.save_summary(
@@ -491,6 +510,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
                     participants,
                     error=summary_error,
                 )
+        report("Сохранение результата", 95)
         markdown_path = write_markdown(config, meeting_id, status_override="done")
         db.finish_meeting(
             config,
@@ -498,6 +518,7 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
             markdown_path,
             "; ".join(warnings) if warnings else None,
         )
+        report("Готово", 100)
         logger.info("Готово: %s (устройство %s)", source.name, used_device)
     except Exception as exc:
         logger.exception("Ошибка обработки встречи #%s", meeting_id)

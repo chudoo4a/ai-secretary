@@ -327,6 +327,25 @@ def render_queue(config: dict[str, Any]) -> None:
         "Новые файлы в папке обнаруживаются автоматически. "
         "Если обработчик остановлен, запустите его в боковой панели."
     )
+    status = db.worker_status(config)
+    running = is_worker_running(status)
+    progress = int(status.get("progress") or 0)
+    stage = status.get("stage") or status.get("state") or ""
+    active_id = status.get("meeting_id")
+    last_done_id = status.get("last_done_id")
+    prev_done = st.session_state.get("last_seen_done_id")
+    if last_done_id and last_done_id != prev_done:
+        st.session_state["last_seen_done_id"] = last_done_id
+        name = status.get("last_done_name") or f"#{last_done_id}"
+        st.toast(f"Обработка завершена: {name}", icon="✅")
+
+    with st.container(border=True):
+        st.write(f"**Статус воркера:** {'работает' if running else 'остановлен'}")
+        st.write(f"**Этап:** {stage or '—'}")
+        st.progress(progress / 100.0 if progress else 0.0, text=f"{progress}%")
+        if active_id:
+            st.caption(f"Текущая встреча: #{active_id}")
+
     meetings = db.list_meetings(
         config, statuses=["queued", "processing", "error", "duplicate"], limit=200
     )
@@ -340,13 +359,16 @@ def render_queue(config: dict[str, Any]) -> None:
         return
     for meeting in meetings:
         title = meeting.get("title") or meeting["file_name"]
-        with st.expander(
-            f"#{meeting['id']} · {title} · {status_label(meeting['status'])}",
-            expanded=meeting["status"] == "error",
-        ):
+        current = str(meeting["id"]) == str(active_id)
+        header = f"#{meeting['id']} · {title} · {status_label(meeting['status'])}"
+        if current and stage:
+            header += f" · {stage}"
+        with st.expander(header, expanded=current or meeting["status"] == "error"):
             st.write(f"Файл: `{meeting['source_path']}`")
             st.write(f"Размер: {human_size(meeting.get('file_size'))}")
             st.write(f"Добавлено: {meeting.get('created_at')}")
+            if current:
+                st.progress(progress / 100.0 if progress else 0.0, text=f"{stage} — {progress}%")
             if meeting.get("error"):
                 st.error(meeting["error"])
             if meeting["status"] in {"error", "duplicate"}:

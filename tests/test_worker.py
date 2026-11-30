@@ -65,7 +65,8 @@ class WorkerTests(unittest.TestCase):
         res = {"id": 2, "file_name": "b.mp4"}
         with mock.patch.object(db, "claim_next_queued", side_effect=[meeting, None]), \
              mock.patch.object(db, "claim_resummary", side_effect=[res, None]), \
-             mock.patch.object(worker, "process_meeting", side_effect=lambda c, m: calls.append(("p", m["id"]))), \
+             mock.patch.object(db, "get_meeting", side_effect=[{"id":1,"status":"done","file_name":"a.mp4"}, {"id":2,"status":"done","file_name":"b.mp4","error":None}]), \
+             mock.patch.object(worker, "process_meeting", side_effect=lambda c, m, progress_cb=None: calls.append(("p", m["id"]))), \
              mock.patch.object(worker, "resummarize_meeting", side_effect=lambda c, m: calls.append(("r", m["id"]))):
             count = worker.process_queue(self.config, None)
         self.assertEqual(count, 2)

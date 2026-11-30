@@ -275,14 +275,24 @@ def worker_status(config: dict[str, Any]) -> dict[str, Any]:
     with connect(config) as conn:
         rows = conn.execute(
             "SELECT key, value FROM kv WHERE key IN "
-            "('worker_heartbeat', 'worker_state', 'worker_pid', 'last_scan')"
+            "('worker_heartbeat','worker_state','worker_pid','last_scan',"
+            "'worker_stage','worker_progress','worker_meeting_id','worker_last_done_id','worker_last_done_name')"
         ).fetchall()
     data = {row["key"]: row["value"] for row in rows}
+    try:
+        progress = int(float(data.get("worker_progress") or 0))
+    except (TypeError, ValueError):
+        progress = 0
     return {
         "heartbeat": data.get("worker_heartbeat"),
         "state": data.get("worker_state", ""),
         "pid": data.get("worker_pid"),
         "last_scan": data.get("last_scan"),
+        "stage": data.get("worker_stage", ""),
+        "progress": max(0, min(100, progress)),
+        "meeting_id": data.get("worker_meeting_id"),
+        "last_done_id": data.get("worker_last_done_id"),
+        "last_done_name": data.get("worker_last_done_name", ""),
     }
 
 
