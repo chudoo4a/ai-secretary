@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import worker
+from secretary import db
+from secretary.config import DEFAULTS
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.config = dict(DEFAULTS)
+        self.config.update(
+            {
+                "watch_dir": str(self.root / "inbox"),
+                "library_dir": str(self.root / "library"),
+                "reports_dir": str(self.root / "reports"),
+                "models_dir": str(self.root / "models"),
+                "db_path": str(self.root / "secretary.db"),
+                "worker_poll_seconds": 1,
+            }
+        )
+        for k in ("watch_dir", "library_dir", "reports_dir", "models_dir"):
+            Path(self.config[k]).mkdir(parents=True, exist_ok=True)
+        db.init_db(self.config)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_acquire_lock_contention(self) -> None:
+        with mock.patch.object(worker, "ROOT", self.root):
+            lock1 = worker.acquire_lock()
+            self.assertIsNotNone(lock1)
+            self.addCleanup(lock1.close)
+            lock2 = worker.acquire_lock()
+            self.assertIsNone(lock2)
+            lock1.close()
+            lock3 = worker.acquire_lock()
+            self.assertIsNotNone(lock3)
+            self.addCleanup(lock3.close)
+            lock3.close()
+
+    def test_write_and_remove_pid(self) -> None:
+        with mock.patch.object(worker, "ROOT", self.root):
+            path = worker.write_pid()
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), str(worker.os.getpid()))
+            worker.remove_pid(path)
+            self.assertFalse(path.exists())
+
+    def test_guarded_catches(self) -> None:
+        called = []
+        worker.guarded("boom", lambda: (_ for _ in ()).throw(RuntimeError("x")))
+        worker.guarded("ok", lambda: called.append(1))
+        self.assertEqual(called, [1])
+
+    def test_process_queue_handles_queued_and_resummary(self) -> None:
+        calls = []
+        meeting = {"id": 1, "file_name": "a.mp4"}
+        res = {"id": 2, "file_name": "b.mp4"}
+        with mock.patch.object(db, "claim_next_queued", side_effect=[meeting, None]), \
+             mock.patch.object(db, "claim_resummary", side_effect=[res, None]), \
+             mock.patch.object(worker, "process_meeting", side_effect=lambda c, m: calls.append(("p", m["id"]))), \
+             mock.patch.object(worker, "resummarize_meeting", side_effect=lambda c, m: calls.append(("r", m["id"]))):
+            count = worker.process_queue(self.config, None)
+        self.assertEqual(count, 2)
+        self.assertEqual(calls, [("p", 1), ("r", 2)])
+
+    def test_run_once_scans_and_processes(self) -> None:
+        with mock.patch.object(worker, "ROOT", self.root), \
+             mock.patch.object(worker, "load_config", return_value=self.config), \
+             mock.patch.object(worker, "ensure_dirs"), \
+             mock.patch.object(db, "init_db"), \
+             mock.patch.object(db, "recover_processing", return_value=0) as rec, \
+             mock.patch.object(db, "kv_set"), \
+             mock.patch.object(worker.FolderScanner, "scan", return_value=[{"id": 1, "name": "f"}]) as scan, \
+             mock.patch.object(worker, "process_queue", return_value=1) as pq:
+            code = worker.run_once()
+        self.assertEqual(code, 0)
+        rec.assert_called_once()
+        scan.assert_called_once()
+        pq.assert_called_once()
+
+    def test_run_migrate(self) -> None:
+        with mock.patch.object(worker, "ROOT", self.root), \
+             mock.patch.object(worker, "load_config", return_value=self.config), \
+             mock.patch.object(worker, "ensure_dirs"), \
+             mock.patch.object(db, "init_db") as init_db:
+            code = worker.run_migrate()
+        self.assertEqual(code, 0)
+        init_db.assert_called_once_with(self.config)
+
+    def test_run_once_lock_busy(self) -> None:
+        with mock.patch.object(worker, "ROOT", self.root), \
+             mock.patch.object(worker, "load_config", return_value=self.config), \
+             mock.patch.object(worker, "ensure_dirs"), \
+             mock.patch.object(worker, "acquire_lock", return_value=None):
+            code = worker.run_once()
+        self.assertEqual(code, 1)

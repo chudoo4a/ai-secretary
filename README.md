@@ -90,6 +90,22 @@ Markdown и отчёты создаются с приватными правам
 - Диаризация не входит в базовую установку.
 - Отчёты и чат используют только сохранённые расшифровки и конспекты.
 
+## Проверка
+
+```bash
+.venv/bin/python -m compileall -q app.py worker.py secretary tests
+.venv/bin/python -m unittest discover -s tests -v
+bash -n run.sh setup.sh
+```
+
+Текущее покрытие автотестов (45 тестов):
+
+- `tests/test_core.py` — утилиты, конфиг, сканер/очередь, транскрипция/FTS/Markdown, отчёты, retry/resummary guards, интеграция `process_meeting`.
+- `tests/test_app.py` — smoke AppTest: обзор, очередь, библиотека, настройки, отображение готовой встречи.
+- `tests/test_worker.py` — lock contention, PID, guarded, `process_queue`, `run_once`, `run_migrate`.
+- `tests/test_pipeline_llm.py` — `decode_audio`, `assign_speakers/build_chunks`, diarize env restore/mock, ошибки Ollama chat/embed.
+- `tests/test_db_extra.py` — `init_db` идемпотентность/конкурентность, `worker_status/kv`, `recover_processing`, фильтры дат/статусов.
+
 ## Структура
 
 - `app.py` — Streamlit-интерфейс.
