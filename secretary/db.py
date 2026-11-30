@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     participants_llm TEXT NOT NULL DEFAULT '[]',
     participants_manual INTEGER NOT NULL DEFAULT 0,
     force_process INTEGER NOT NULL DEFAULT 0,
+    project TEXT NOT NULL DEFAULT '',
+    project_manual INTEGER NOT NULL DEFAULT 0,
     speaker_names TEXT NOT NULL DEFAULT '{}',
     markdown_path TEXT,
     error TEXT,
@@ -70,6 +72,7 @@ CREATE TABLE IF NOT EXISTS meetings (
 CREATE INDEX IF NOT EXISTS idx_meetings_status ON meetings(status);
 CREATE INDEX IF NOT EXISTS idx_meetings_date ON meetings(meeting_date);
 CREATE INDEX IF NOT EXISTS idx_meetings_hash ON meetings(file_hash);
+CREATE INDEX IF NOT EXISTS idx_meetings_project ON meetings(project);
 
 CREATE TABLE IF NOT EXISTS segments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,7 +167,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -183,6 +186,14 @@ MIGRATIONS: list[tuple[int, str]] = [
         5,
         """
         ALTER TABLE meetings ADD COLUMN force_process INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+    (
+        6,
+        """
+        ALTER TABLE meetings ADD COLUMN project TEXT NOT NULL DEFAULT '';
+        ALTER TABLE meetings ADD COLUMN project_manual INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX IF NOT EXISTS idx_meetings_project ON meetings(project);
         """,
     ),
 ]
@@ -284,6 +295,18 @@ def has_fingerprint(config: dict[str, Any], source_fingerprint: str) -> bool:
     return row is not None
 
 
+def _project_from_rules(config: dict[str, Any], title: str, file_name: str) -> str:
+    haystack = f"{title}\n{file_name}".casefold()
+    for rule in config.get("project_rules", []) or []:
+        name = str(rule.get("name") or "").strip()
+        pattern = str(rule.get("pattern") or "").strip()
+        if not name or not pattern:
+            continue
+        if pattern.casefold() in haystack:
+            return name
+    return ""
+
+
 def insert_scanned(
     config: dict[str, Any],
     path: Path,
@@ -294,13 +317,14 @@ def insert_scanned(
     meeting_date: str,
 ) -> int | None:
     created = now_iso()
+    project = _project_from_rules(config, title, path.name)
     with connect(config) as conn:
         try:
             cursor = conn.execute(
                 "INSERT INTO meetings("
                 "source_path, source_fingerprint, file_name, file_size, file_mtime, "
-                "title, meeting_date, status, created_at, updated_at"
-                ") VALUES(?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                "title, meeting_date, project, project_manual, status, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 'queued', ?, ?)",
                 (
                     str(path.resolve()),
                     source_fingerprint,
@@ -309,6 +333,7 @@ def insert_scanned(
                     mtime,
                     title,
                     meeting_date,
+                    project,
                     created,
                     created,
                 ),
@@ -573,6 +598,7 @@ def list_meetings(
     statuses: list[str] | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    project: str | None = None,
     limit: int = 500,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
@@ -586,6 +612,12 @@ def list_meetings(
     if date_to:
         clauses.append("meeting_date <= ?")
         params.append(date_to)
+    if project is not None:
+        if project == "":
+            clauses.append("(project IS NULL OR project='')")
+        else:
+            clauses.append("project=?")
+            params.append(project)
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     params.append(limit)
     with connect(config) as conn:
@@ -596,6 +628,14 @@ def list_meetings(
             params,
         ).fetchall()
     return _rows(rows)
+
+
+def list_projects(config: dict[str, Any]) -> list[str]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT project FROM meetings WHERE project<>'' ORDER BY project COLLATE NOCASE"
+        ).fetchall()
+    return [str(r["project"]) for r in rows if r["project"]]
 
 
 def find_meetings(config: dict[str, Any], query: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -667,21 +707,56 @@ def update_metadata(
     meeting_date: str,
     participants: list[str],
     speaker_names: dict[str, str],
+    project: str | None = None,
+    project_manual: bool | None = None,
 ) -> bool:
     with connect(config) as conn:
+        row = conn.execute("SELECT project, project_manual, file_name, title FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+        if row is None:
+            return False
+        if project is None:
+            new_project = row["project"] or ""
+            new_manual = int(row["project_manual"] or 0)
+        else:
+            new_project = project.strip()
+            new_manual = 1 if project_manual else 0
+            if not new_manual:
+                auto = _project_from_rules(config, title or row["title"] or "", row["file_name"] or "")
+                new_project = auto
         cursor = conn.execute(
             "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=1, "
-            "speaker_names=?, updated_at=? WHERE id=? AND status='done' AND needs_resummary=0",
+            "project=?, project_manual=?, speaker_names=?, updated_at=? "
+            "WHERE id=? AND status='done' AND needs_resummary=0",
             (
                 title,
                 meeting_date,
                 json.dumps(participants, ensure_ascii=False),
+                new_project,
+                new_manual,
                 json.dumps(speaker_names, ensure_ascii=False),
                 now_iso(),
                 meeting_id,
             ),
         )
         return cursor.rowcount > 0
+
+
+def apply_project_rules(config: dict[str, Any]) -> int:
+    rules = config.get("project_rules", []) or []
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT id, title, file_name, project, project_manual FROM meetings WHERE project_manual=0"
+        ).fetchall()
+        updated = 0
+        for row in rows:
+            new_project = _project_from_rules(config, row["title"] or "", row["file_name"] or "")
+            if (row["project"] or "") != new_project:
+                conn.execute(
+                    "UPDATE meetings SET project=?, updated_at=? WHERE id=?",
+                    (new_project, now_iso(), row["id"]),
+                )
+                updated += 1
+        return updated
 
 
 STOPWORDS = {

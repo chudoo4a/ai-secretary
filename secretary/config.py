@@ -45,6 +45,7 @@ DEFAULTS: dict[str, Any] = {
     "report_context_chunks": 20,
     "worker_poll_seconds": 10,
     "file_stability_seconds": 20,
+    "project_rules": [],
     "extensions": [
         ".mp4",
         ".mkv",
@@ -188,6 +189,26 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             value = "." + value
         normalized.append(value)
     result["extensions"] = sorted(set(normalized))
+    raw_rules = result.get("project_rules", [])
+    if not isinstance(raw_rules, list):
+        raise ConfigError("«project_rules» должен быть списком")
+    rules: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_rules):
+        if not isinstance(item, dict):
+            raise ConfigError(f"«project_rules[{idx}]» должен быть объектом")
+        name = _as_text(item.get("name"), f"project_rules[{idx}].name", allow_empty=False)
+        pattern = _as_text(item.get("pattern"), f"project_rules[{idx}].pattern", allow_empty=False)
+        rules.append({"name": name, "pattern": pattern})
+    # dedupe by casefolded name+pattern, keep order
+    seen: set[tuple[str, str]] = set()
+    deduped: list[dict[str, str]] = []
+    for r in rules:
+        k = (r["name"].casefold(), r["pattern"].casefold())
+        if k in seen:
+            continue
+        seen.add(k)
+        deduped.append(r)
+    result["project_rules"] = deduped
     return result
 
 

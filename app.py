@@ -379,11 +379,13 @@ def render_queue(config: dict[str, Any]) -> None:
 
 
 def meeting_label(meeting: dict[str, Any]) -> str:
-    return (
+    project = (meeting.get("project") or "").strip()
+    base = (
         f"{meeting.get('meeting_date') or 'без даты'} · "
         f"{meeting.get('title') or meeting['file_name']} · "
         f"{status_label(meeting['status'])}"
     )
+    return f"[{project}] {base}" if project else base
 
 
 def transcript_markdown(segments: list[dict[str, Any]], mapping: dict[str, str]) -> str:
@@ -421,15 +423,88 @@ def markdown_content(meeting: dict[str, Any]) -> str:
     return meeting.get("summary") or ""
 
 
+def _project_rules_text(rules: list[dict[str, Any]]) -> str:
+    lines = []
+    for r in rules or []:
+        name = str(r.get("name") or "").strip()
+        pattern = str(r.get("pattern") or "").strip()
+        if name and pattern:
+            lines.append(f"{name} | {pattern}")
+    return "\n".join(lines)
+
+
+def _parse_project_rules_text(text: str) -> list[dict[str, str]]:
+    rules: list[dict[str, str]] = []
+    for i, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "|" in line:
+            name, pattern = line.split("|", 1)
+        elif ";" in line:
+            name, pattern = line.split(";", 1)
+        else:
+            raise ConfigError(f"Строка {i}: формат «Проект | подстрока»")
+        name = name.strip()
+        pattern = pattern.strip()
+        if not name or not pattern:
+            raise ConfigError(f"Строка {i}: нужны проект и подстрока")
+        rules.append({"name": name, "pattern": pattern})
+    return rules
+
+
 def render_library(config: dict[str, Any]) -> None:
     st.title("Библиотека встреч")
     query = st.text_input(
         "Поиск по названиям и расшифровкам",
         placeholder="Например: бюджет, сроки, интеграция",
     )
+
+    with st.expander("Проекты / ветки встреч", expanded=False):
+        st.caption("Правила авто-размещения: если в названии/имени файла есть подстрока — встреча попадает в проект. Ручной проект у встречи имеет приоритет.")
+        rules_text = st.text_area(
+            "Правила (по одному на строку: Проект | подстрока)",
+            value=_project_rules_text(config.get("project_rules", [])),
+            height=120,
+            key="project_rules_text",
+            help="Пример: SSO | Эксплуатация SSO",
+        )
+        c1, c2 = st.columns(2)
+        if c1.button("Сохранить правила", key="save_project_rules"):
+            try:
+                rules = _parse_project_rules_text(rules_text)
+                save_config({"project_rules": rules})
+                updated = db.apply_project_rules(load_config())
+                st.success(f"Правила сохранены. Авто-проект обновлён у {updated} встреч.")
+                st.rerun()
+            except (ConfigError, OSError) as exc:
+                st.error(f"Не удалось сохранить правила: {exc}")
+        if c2.button("Применить правила сейчас", key="apply_project_rules"):
+            updated = db.apply_project_rules(config)
+            st.success(f"Авто-проект обновлён у {updated} встреч.")
+            st.rerun()
+
+    projects = db.list_projects(config)
+    project_filter = st.selectbox(
+        "Проект",
+        ["Все проекты", "Без проекта", *projects],
+        index=0,
+        key="project_filter",
+    )
+    project_arg = None
+    if project_filter == "Без проекта":
+        project_arg = ""
+    elif project_filter != "Все проекты":
+        project_arg = project_filter
+
     if query:
-        meetings = db.find_meetings(config, query, limit=100)
+        meetings = db.find_meetings(config, query, limit=200)
+        if project_arg is not None:
+            meetings = [m for m in meetings if (m.get("project") or "") == project_arg]
         chunks = db.search_chunks(config, query, limit=12)
+        if project_arg is not None:
+            allowed = {m["id"] for m in meetings}
+            chunks = [c for c in chunks if c.get("meeting_id") in allowed]
         if chunks:
             with st.expander("Найденные фрагменты", expanded=False):
                 for chunk in chunks:
@@ -438,14 +513,37 @@ def render_library(config: dict[str, Any]) -> None:
                         f"{format_ts(chunk['end_sec'])}  \n{chunk['snippet']}"
                     )
     else:
-        meetings = db.list_meetings(config, limit=300)
+        meetings = db.list_meetings(config, project=project_arg, limit=500)
+
     if not meetings:
         st.info("Встречи не найдены.")
         return
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for m in meetings:
+        key = (m.get("project") or "").strip() or "Без проекта"
+        grouped.setdefault(key, []).append(m)
+    # order: named projects alpha, then Без проекта
+    ordered_keys = sorted([k for k in grouped.keys() if k != "Без проекта"], key=str.casefold)
+    if "Без проекта" in grouped:
+        ordered_keys.append("Без проекта")
+
+    visible_ids: list[int] = []
+    for key in ordered_keys:
+        items = grouped[key]
+        label = f"{key} ({len(items)})"
+        expanded = project_arg == key or (project_arg is None and key != "Без проекта")
+        with st.expander(label, expanded=expanded):
+            for m in items:
+                visible_ids.append(int(m["id"]))
+                st.caption(meeting_label(m))
+
     lookup = {meeting["id"]: meeting_label(meeting) for meeting in meetings}
+    default_id = visible_ids[0] if visible_ids else meetings[0]["id"]
     selected_id = st.selectbox(
         "Встреча",
         list(lookup),
+        index=list(lookup).index(default_id) if default_id in lookup else 0,
         format_func=lambda meeting_id: lookup.get(meeting_id, ""),
     )
     meeting = db.get_meeting(config, selected_id)
@@ -508,6 +606,16 @@ def render_library(config: dict[str, Any]) -> None:
             participants_text = st.text_input(
                 "Участники через запятую", value=", ".join(str(item) for item in participants)
             )
+            project = st.text_input(
+                "Проект (ветка)",
+                value=meeting.get("project") or "",
+                help="Название проекта/ветки. Пусто — без проекта; при снятом ручном режиме применяются правила.",
+            )
+            project_manual = st.checkbox(
+                "Закрепить проект вручную",
+                value=bool(meeting.get("project_manual")),
+                help="Если включено, авто-правила не меняют проект этой встречи.",
+            )
             speakers = db.get_segment_speakers(config, meeting["id"])
             names: dict[str, str] = {}
             if speakers:
@@ -539,6 +647,8 @@ def render_library(config: dict[str, Any]) -> None:
                     meeting_date.isoformat(),
                     participant_list,
                     clean_names,
+                    project,
+                    project_manual,
                 ):
                     pipeline.write_markdown(config, meeting["id"])
                     st.success("Метаданные сохранены")
