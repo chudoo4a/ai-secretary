@@ -558,20 +558,21 @@ def render_library(config: dict[str, Any]) -> None:
     st.sidebar.subheader("Дерево встреч")
     for project_key in ordered_keys:
         items = grouped[project_key]
-        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=True):
+        project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
+        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
             months: dict[str, list[dict[str, Any]]] = {}
             for m in items:
                 month = (m.get("meeting_date") or "без даты")[:7]
                 months.setdefault(month, []).append(m)
             for month in sorted(months.keys(), reverse=True):
-                with st.sidebar.expander(f"🗓 {month} ({len(months[month])})", expanded=any(int(x["id"]) == selected_id for x in months[month])):
-                    for m in months[month]:
-                        mid = int(m["id"])
-                        title = m.get("title") or m["file_name"]
-                        prefix = "▶ " if mid == selected_id else ""
-                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
-                            st.session_state["library_selected_id"] = mid
-                            st.rerun()
+                st.sidebar.markdown(f"**🗓 {month}**")
+                for m in months[month]:
+                    mid = int(m["id"])
+                    title = m.get("title") or m["file_name"]
+                    prefix = "▶ " if mid == selected_id else "• "
+                    if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                        st.session_state["library_selected_id"] = mid
+                        st.rerun()
     meeting = db.get_meeting(config, selected_id)
     if meeting is None:
         st.error("Встреча не найдена")

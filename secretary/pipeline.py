@@ -179,7 +179,7 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
 
 def assign_speakers(
     segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
-) -> None:
+) -> dict[str, str]:
     labels = sorted({label for _, _, label in turns})
     mapping = {label: f"Спикер {index + 1}" for index, label in enumerate(labels)}
     for segment in segments:
@@ -193,6 +193,112 @@ def assign_speakers(
                 best_overlap = overlap
                 best_label = label
         segment["speaker"] = mapping.get(best_label, "Спикер ?") if best_label else "Спикер ?"
+    return mapping
+
+
+def _cosine(a: Any, b: Any) -> float:
+    import numpy as np
+
+    aa = np.asarray(a, dtype=np.float32).reshape(-1)
+    bb = np.asarray(b, dtype=np.float32).reshape(-1)
+    denom = float(np.linalg.norm(aa) * np.linalg.norm(bb))
+    if denom <= 0:
+        return -1.0
+    return float(np.dot(aa, bb) / denom)
+
+
+def identify_speakers_by_samples(
+    config: dict[str, Any],
+    audio: Any,
+    turns: list[tuple[float, float, str]],
+    label_to_display: dict[str, str],
+) -> dict[str, str]:
+    """Return mapping display speaker label -> profile full name."""
+    import numpy as np
+    import torch
+    from pyannote.audio import Inference, Model
+
+    profiles = db.list_speakers(config)
+    sample_rows: list[tuple[str, str]] = []
+    for p in profiles:
+        for s in db.list_speaker_samples(config, int(p["id"])):
+            path = str(s.get("file_path") or "")
+            if path and Path(path).exists():
+                sample_rows.append((str(p["full_name"]), path))
+    if not sample_rows or not turns:
+        return {}
+
+    previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
+    os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+    try:
+        try:
+            model = Model.from_pretrained(
+                "pyannote/wespeaker-voxceleb-resnet34-LM",
+                token=config.get("hf_token") or None,
+            )
+        except TypeError:
+            model = Model.from_pretrained(
+                "pyannote/wespeaker-voxceleb-resnet34-LM",
+                use_auth_token=config.get("hf_token") or None,
+            )
+        inference = Inference(model, window="whole")
+        if torch.cuda.is_available():
+            inference.to(torch.device("cuda"))
+
+        profile_embs: dict[str, list[Any]] = {}
+        for full_name, path in sample_rows:
+            try:
+                emb = inference(path)
+                emb = np.asarray(emb).reshape(-1)
+                profile_embs.setdefault(full_name, []).append(emb)
+            except Exception as exc:
+                logger.warning("Не удалось прочитать образец голоса %s: %s", path, exc)
+        profile_avg = {k: np.mean(v, axis=0) for k, v in profile_embs.items() if v}
+        if not profile_avg:
+            return {}
+
+        sr = 16000
+        label_embs: dict[str, list[Any]] = {}
+        for start, end, label in turns:
+            s = max(0, int(float(start) * sr))
+            e = min(len(audio), int(float(end) * sr))
+            if e - s < sr * 0.5:
+                continue
+            seg_audio = np.asarray(audio[s:e], dtype=np.float32)
+            try:
+                emb = inference({"waveform": torch.from_numpy(seg_audio).unsqueeze(0), "sample_rate": sr})
+                emb = np.asarray(emb).reshape(-1)
+                label_embs.setdefault(label, []).append(emb)
+            except Exception as exc:
+                logger.warning("Не удалось извлечь эмбеддинг спикера %s: %s", label, exc)
+        label_avg = {k: np.mean(v, axis=0) for k, v in label_embs.items() if v}
+
+        result: dict[str, str] = {}
+        used_profiles: set[str] = set()
+        # greedy best match, threshold conservative
+        candidates: list[tuple[float, str, str]] = []
+        for label, emb in label_avg.items():
+            display = label_to_display.get(label, "")
+            if not display:
+                continue
+            for full_name, pemb in profile_avg.items():
+                candidates.append((_cosine(emb, pemb), display, full_name))
+        candidates.sort(reverse=True)
+        for score, display, full_name in candidates:
+            if score < 0.25:
+                break
+            if display in result or full_name in used_profiles:
+                continue
+            result[display] = full_name
+            used_profiles.add(full_name)
+            logger.info("Сопоставлен спикер %s -> %s (score=%.3f)", display, full_name, score)
+        return result
+    finally:
+        if previous is None:
+            os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+        else:
+            os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
+        gc.collect()
 
 
 def build_transcript_text(
@@ -454,19 +560,28 @@ def process_meeting(
         if not segments:
             raise RuntimeError("речь не распознана")
         warnings: list[str] = []
+        speaker_names: dict[str, str] = {}
         if config.get("diarization_enabled"):
             try:
                 report("Разделение спикеров", 55)
                 logger.info("Разделяю спикеров")
                 turns = diarize(config, audio)
-                assign_speakers(segments, turns)
+                label_map = assign_speakers(segments, turns)
+                report("Сопоставление спикеров", 60)
+                try:
+                    speaker_names = identify_speakers_by_samples(config, audio, turns, label_map)
+                    if speaker_names:
+                        warnings.append(f"Спикеры сопоставлены по образцам: {len(speaker_names)}")
+                except Exception as exc:
+                    logger.warning("Сопоставление спикеров по образцам не выполнено: %s", exc)
+                    warnings.append(f"Сопоставление спикеров по образцам не выполнено: {exc}")
             except Exception as exc:
                 logger.warning("Диаризация не выполнена: %s", exc)
                 warnings.append(f"Диаризация не выполнена: {exc}")
         del audio
         gc.collect()
         report("Сохранение расшифровки", 70)
-        transcript = build_transcript_text(segments)
+        transcript = build_transcript_text(segments, speaker_names)
         chunks = build_chunks(segments, int(config.get("chunk_chars", 1400)))
         db.save_transcription(
             config,
@@ -477,6 +592,16 @@ def process_meeting(
             duration,
             language,
         )
+        if speaker_names:
+            db.update_speaker_names(config, meeting_id, speaker_names)
+            segments = db.get_segments(config, meeting_id)
+            transcript = build_transcript_text(segments, speaker_names)
+            with db.connect(config) as conn:
+                conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (transcript, db.now_iso(), meeting_id))
+                for seg in segments:
+                    sp = seg.get("speaker") or ""
+                    display = speaker_names.get(sp, sp)
+                    conn.execute("UPDATE segments SET speaker=? WHERE id=? AND speaker=?", (display, seg["id"], sp))
         _add_embeddings(config, chunks)
         db.save_chunk_embeddings(config, meeting_id, chunks)
         summary_error = None

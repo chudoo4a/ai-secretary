@@ -710,6 +710,14 @@ def get_segment_speakers(config: dict[str, Any], meeting_id: int) -> list[str]:
     return [row["speaker"] for row in rows]
 
 
+def update_speaker_names(config: dict[str, Any], meeting_id: int, speaker_names: dict[str, str]) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET speaker_names=?, updated_at=? WHERE id=?",
+            (json.dumps(speaker_names, ensure_ascii=False), now_iso(), meeting_id),
+        )
+
+
 def update_metadata(
     config: dict[str, Any],
     meeting_id: int,
