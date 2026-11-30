@@ -100,7 +100,7 @@ class AppSmokeTests(unittest.TestCase):
         at = self._run()
         at.sidebar.radio[0].set_value("Библиотека").run()
         self.assertFalse(at.exception)
-        sidebar_text = "\n".join(str(getattr(x, "label", "") or getattr(x, "value", "")) for x in list(at.sidebar.expander) + list(at.sidebar.button))
+        sidebar_text = "\n".join(str(getattr(x, "label", "") or getattr(x, "value", "")) for x in list(at.sidebar.expander) + list(at.sidebar.button) + list(at.sidebar.markdown))
         self.assertIn("Без проекта", sidebar_text)
         self.assertIn("2026-01", sidebar_text)
         main_text = "\n".join(str(getattr(x, "value", "")) for x in list(at.markdown) + list(at.subheader))

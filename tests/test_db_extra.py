@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
 import unittest
@@ -155,6 +156,13 @@ class DbExtraTests(unittest.TestCase):
         self.assertEqual(m2["project"], "")
         only_sso = db.list_meetings(self.config, project="SSO")
         self.assertEqual([m["id"] for m in only_sso], [id1])
+
+    def test_update_speaker_names(self) -> None:
+        db.init_db(self.config)
+        mid = self._make_done("M", "2026-01-01", "text")
+        db.update_speaker_names(self.config, mid, {"Спикер 1": "Иванов"})
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(json.loads(m["speaker_names"]), {"Спикер 1": "Иванов"})
 
     def test_chat_messages_persist(self) -> None:
         db.init_db(self.config)
