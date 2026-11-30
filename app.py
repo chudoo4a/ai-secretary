@@ -565,14 +565,16 @@ def render_library(config: dict[str, Any]) -> None:
                 month = (m.get("meeting_date") or "без даты")[:7]
                 months.setdefault(month, []).append(m)
             for month in sorted(months.keys(), reverse=True):
-                st.sidebar.markdown(f"**🗓 {month}**")
-                for m in months[month]:
-                    mid = int(m["id"])
-                    title = m.get("title") or m["file_name"]
-                    prefix = "▶ " if mid == selected_id else "• "
-                    if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
-                        st.session_state["library_selected_id"] = mid
-                        st.rerun()
+                month_items = months[month]
+                month_expanded = any(int(x["id"]) == selected_id for x in month_items)
+                with st.sidebar.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
+                    for m in month_items:
+                        mid = int(m["id"])
+                        title = m.get("title") or m["file_name"]
+                        prefix = "▶ " if mid == selected_id else "• "
+                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                            st.session_state["library_selected_id"] = mid
+                            st.rerun()
     meeting = db.get_meeting(config, selected_id)
     if meeting is None:
         st.error("Встреча не найдена")
