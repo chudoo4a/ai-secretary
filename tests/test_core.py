@@ -398,6 +398,30 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(result["needs_resummary"], 0)
         self.assertIn("LLM упал", result["error"])
 
+    def test_manual_participants_survive_resummary(self) -> None:
+        meeting_id = self.make_done_meeting()
+        db.update_metadata(self.config, meeting_id, "T", "2026-11-27", ["Анна"], {})
+        self.assertTrue(db.set_needs_resummary(self.config, meeting_id))
+        claimed = db.claim_resummary(self.config)
+        summary = {"markdown":"## Итог\n- ok","decisions":[],"tasks":[],"participants":["LLM"]}
+        with mock.patch.object(pipeline, "summarize_segments", return_value=summary):
+            pipeline.resummarize_meeting(self.config, claimed)
+        result = db.get_meeting(self.config, meeting_id)
+        self.assertEqual(json.loads(result["participants"]), ["Анна"])
+        self.assertEqual(json.loads(result["participants_llm"]), ["LLM"])
+        md = Path(result["markdown_path"]).read_text(encoding="utf-8")
+        self.assertIn("Анна", md)
+
+    def test_process_rejects_changed_source_file(self) -> None:
+        meeting_id = self.make_meeting(name="a.mp4")
+        meeting = db.claim_next_queued(self.config)
+        src = Path(meeting["source_path"])
+        src.write_bytes(b"changed-content")
+        pipeline.process_meeting(self.config, meeting)
+        result = db.get_meeting(self.config, meeting_id)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("отличается от зарегистрированной версии", result["error"] or "")
+
 
 if __name__ == "__main__":
     unittest.main()

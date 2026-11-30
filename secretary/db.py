@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     decisions TEXT NOT NULL DEFAULT '[]',
     tasks TEXT NOT NULL DEFAULT '[]',
     participants TEXT NOT NULL DEFAULT '[]',
+    participants_llm TEXT NOT NULL DEFAULT '[]',
+    participants_manual INTEGER NOT NULL DEFAULT 0,
+    force_process INTEGER NOT NULL DEFAULT 0,
     speaker_names TEXT NOT NULL DEFAULT '{}',
     markdown_path TEXT,
     error TEXT,
@@ -161,8 +164,28 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 3
-MIGRATIONS: list[tuple[int, str]] = []
+SCHEMA_VERSION = 5
+MIGRATIONS: list[tuple[int, str]] = [
+    (
+        4,
+        """
+        ALTER TABLE meetings ADD COLUMN participants_llm TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE meetings ADD COLUMN participants_manual INTEGER NOT NULL DEFAULT 0;
+        UPDATE meetings
+        SET participants_llm=COALESCE(NULLIF(participants, ''), '[]'),
+            participants_manual=CASE
+                WHEN participants IS NOT NULL AND participants NOT IN ('', '[]') THEN 1
+                ELSE 0
+            END;
+        """,
+    ),
+    (
+        5,
+        """
+        ALTER TABLE meetings ADD COLUMN force_process INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+]
 _INITIALIZED: set[str] = set()
 
 
@@ -186,14 +209,28 @@ def init_db(config: dict[str, Any]) -> None:
                 raise RuntimeError(
                     f"База создана более новой версией ({version} > {SCHEMA_VERSION})"
                 )
-            for target, migration in MIGRATIONS:
-                if version < target:
-                    conn.executescript(migration)
-                    conn.execute(f"PRAGMA user_version = {int(target)}")
-                    version = target
-            conn.executescript(SCHEMA)
-            if version < SCHEMA_VERSION:
+            has_tables = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meetings'"
+            ).fetchone()
+            if version == 0 and not has_tables:
+                conn.executescript(SCHEMA)
                 conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+            else:
+                for target, migration in MIGRATIONS:
+                    if version < target:
+                        for stmt in [s.strip() for s in migration.split(";") if s.strip()]:
+                            try:
+                                conn.execute(stmt)
+                            except sqlite3.OperationalError as exc:
+                                msg = str(exc).lower()
+                                if "duplicate column name" in msg or "already exists" in msg:
+                                    continue
+                                raise
+                        conn.execute(f"PRAGMA user_version = {int(target)}")
+                        version = target
+                conn.executescript(SCHEMA)
+                if version < SCHEMA_VERSION:
+                    conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
         _INITIALIZED.add(db_path)
     finally:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -435,14 +472,22 @@ def save_summary(
     error: str | None = None,
 ) -> None:
     with connect(config) as conn:
+        row = conn.execute(
+            "SELECT participants, participants_manual FROM meetings WHERE id=?",
+            (meeting_id,),
+        ).fetchone()
+        participants_manual = bool(row["participants_manual"]) if row is not None else False
+        current_participants = row["participants"] if row is not None else "[]"
         conn.execute(
-            "UPDATE meetings SET summary=?, decisions=?, tasks=?, participants=?, error=?, "
-            "updated_at=? WHERE id=?",
+            "UPDATE meetings SET summary=?, decisions=?, tasks=?, participants=?, participants_llm=?, "
+            "participants_manual=?, error=?, updated_at=? WHERE id=?",
             (
                 summary_markdown,
                 json.dumps(decisions, ensure_ascii=False),
                 json.dumps(tasks, ensure_ascii=False),
+                current_participants if participants_manual else json.dumps(participants, ensure_ascii=False),
                 json.dumps(participants, ensure_ascii=False),
+                1 if participants_manual else 0,
                 error,
                 now_iso(),
                 meeting_id,
@@ -459,7 +504,7 @@ def finish_meeting(
     with connect(config) as conn:
         cursor = conn.execute(
             "UPDATE meetings SET status='done', markdown_path=?, error=?, finished_at=?, "
-            "needs_resummary=0, updated_at=? WHERE id=? "
+            "needs_resummary=0, force_process=0, updated_at=? WHERE id=? "
             "AND status IN ('processing', 'done')",
             (markdown_path, error, now_iso(), now_iso(), meeting_id),
         )
@@ -499,20 +544,18 @@ def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
         row = conn.execute(
             "SELECT status, needs_resummary FROM meetings WHERE id=?", (meeting_id,)
         ).fetchone()
-        if (
-            row is None
-            or row["status"] not in {"done", "error", "duplicate"}
-            or int(row["needs_resummary"] or 0) != 0
-        ):
+        if row is None:
             return False
-        clear_hash = row["status"] == "duplicate"
-        conn.execute(
-            "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, "
+        clear_hash = 1 if row["status"] == "duplicate" else 0
+        force_process = 1 if row["status"] == "duplicate" else 0
+        cursor = conn.execute(
+            "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, force_process=?, "
             "file_hash=CASE WHEN ? THEN NULL ELSE file_hash END, "
-            "started_at=NULL, finished_at=NULL, updated_at=? WHERE id=?",
-            (1 if clear_hash else 0, now_iso(), meeting_id),
+            "started_at=NULL, finished_at=NULL, updated_at=? "
+            "WHERE id=? AND status IN ('done','error','duplicate') AND needs_resummary=0",
+            (force_process, clear_hash, now_iso(), meeting_id),
         )
-        return True
+        return cursor.rowcount > 0
 
 
 def set_needs_resummary(config: dict[str, Any], meeting_id: int) -> bool:
@@ -627,8 +670,8 @@ def update_metadata(
 ) -> bool:
     with connect(config) as conn:
         cursor = conn.execute(
-            "UPDATE meetings SET title=?, meeting_date=?, participants=?, speaker_names=?, "
-            "updated_at=? WHERE id=? AND status='done' AND needs_resummary=0",
+            "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=1, "
+            "speaker_names=?, updated_at=? WHERE id=? AND status='done' AND needs_resummary=0",
             (
                 title,
                 meeting_date,

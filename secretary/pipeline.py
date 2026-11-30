@@ -340,6 +340,12 @@ def write_markdown(
     if meeting.get("duration_sec"):
         lines.append(f"duration: {format_ts(meeting['duration_sec'])}")
     lines.extend(["---", "", f"# {title}", ""])
+    participants = json.loads(meeting.get("participants") or "[]")
+    if participants:
+        lines.extend(["## Участники", ""])
+        for p in participants:
+            lines.append(f"- {p}")
+        lines.append("")
     if meeting.get("summary"):
         lines.extend([meeting["summary"], ""])
     else:
@@ -378,18 +384,53 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
     try:
         if not source.exists():
             raise FileNotFoundError(f"файл не найден: {source}")
+        stat_before = source.stat()
         file_hash = sha256_file(source)
-        duplicate = db.find_done_by_hash(config, file_hash, meeting_id)
-        if duplicate is not None:
-            db.mark_duplicate(
-                config,
-                meeting_id,
-                f"Копия уже обработанной встречи #{duplicate['id']}",
-            )
-            return
+        stat_after = source.stat()
+        if (
+            int(stat_before.st_size) != int(stat_after.st_size)
+            or int(stat_before.st_mtime_ns) != int(stat_after.st_mtime_ns)
+        ):
+            raise RuntimeError("файл изменился во время обработки; повторите сканирование")
+        expected_size = meeting.get("file_size")
+        expected_mtime = meeting.get("file_mtime")
+        if expected_size is not None and int(expected_size) != int(stat_after.st_size):
+            raise RuntimeError("файл на диске отличается от зарегистрированной версии")
+        if expected_mtime is not None and abs(float(expected_mtime) - float(stat_after.st_mtime)) > 0.001:
+            raise RuntimeError("файл на диске отличается от зарегистрированной версии")
+        force = False
+        try:
+            row = db.get_meeting(config, meeting_id)
+            force = bool(row and row.get("force_process"))
+        except Exception:
+            force = False
+        if not force:
+            duplicate = db.find_done_by_hash(config, file_hash, meeting_id)
+            if duplicate is not None:
+                db.mark_duplicate(
+                    config,
+                    meeting_id,
+                    f"Копия уже обработанной встречи #{duplicate['id']}",
+                )
+                return
+        if not force:
+            duplicate = db.find_done_by_hash(config, file_hash, meeting_id)
+            if duplicate is not None:
+                db.mark_duplicate(
+                    config,
+                    meeting_id,
+                    f"Копия уже обработанной встречи #{duplicate['id']}",
+                )
+                return
         db.update_file_info(config, meeting_id, file_hash)
         logger.info("Читаю аудио: %s", source)
         audio = decode_audio(source)
+        stat_decoded = source.stat()
+        if (
+            int(stat_after.st_size) != int(stat_decoded.st_size)
+            or int(stat_after.st_mtime_ns) != int(stat_decoded.st_mtime_ns)
+        ):
+            raise RuntimeError("файл изменился во время обработки; повторите сканирование")
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
         logger.info("Длительность: %s", format_ts(duration))
         logger.info("Распознаю речь моделью %s", config["whisper_model"])
@@ -436,6 +477,20 @@ def process_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
             logger.exception("Не удалось сформировать конспект")
             summary_error = f"Конспект не сформирован: {exc}"
             warnings.append(summary_error)
+            existing = db.get_meeting(config, meeting_id)
+            if existing is not None:
+                decisions = json.loads(existing.get("decisions") or "[]")
+                tasks = json.loads(existing.get("tasks") or "[]")
+                participants = json.loads(existing.get("participants") or "[]")
+                db.save_summary(
+                    config,
+                    meeting_id,
+                    existing.get("summary") or "",
+                    decisions,
+                    tasks,
+                    participants,
+                    error=summary_error,
+                )
         markdown_path = write_markdown(config, meeting_id, status_override="done")
         db.finish_meeting(
             config,
@@ -497,6 +552,8 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             logger.exception("Не удалось восстановить конспект #%s", meeting_id)
     finally:
         try:
-            db.finish_resummary(config, meeting_id)
+            current = db.get_meeting(config, meeting_id)
+            if current is not None and int(current.get("needs_resummary") or 0) == 2:
+                db.finish_resummary(config, meeting_id)
         except Exception:
             logger.exception("Не удалось снять флаг пересборки #%s", meeting_id)
