@@ -290,11 +290,13 @@ def render_overview(config: dict[str, Any]) -> None:
             st.error(error)
         else:
             st.write("Ollama доступна. Установленные модели: " + ", ".join(models))
-            if config["llm_model"] not in models:
-                st.warning(
-                    f"Модель «{config['llm_model']}» не установлена. "
-                    f"Выполните: ollama pull {config['llm_model']}"
-                )
+            for key, label in (("llm_model", "конспектов"), ("chat_model", "чата")):
+                model = config.get(key) or config["llm_model"]
+                if model not in models:
+                    st.warning(
+                        f"Модель для {label} «{model}» не установлена. "
+                        f"Выполните: ollama pull {model}"
+                    )
             if config.get("embedding_model") and config["embedding_model"] not in models:
                 st.warning(
                     f"Модель эмбеддингов «{config['embedding_model']}» не установлена."
@@ -882,6 +884,8 @@ def render_chat(config: dict[str, Any]) -> None:
                                 f"Фрагменты:\n{context_block(chunks, int(config.get('llm_num_ctx', 16384)) * 2)}",
                             },
                         ],
+                        model=config.get("chat_model") or config["llm_model"],
+                        keep_alive="30m",
                     )
                 except Exception as exc:
                     answer = f"Не удалось получить ответ от Ollama: {exc}"
@@ -1092,6 +1096,11 @@ def render_settings(config: dict[str, Any]) -> None:
         st.subheader("Ollama")
         ollama_url = st.text_input("URL Ollama", value=config["ollama_url"])
         llm_model = st.text_input("Модель для конспектов", value=config["llm_model"])
+        chat_model = st.text_input(
+            "Модель для чата",
+            value=config.get("chat_model") or config["llm_model"],
+            help="Быстрая модель для интерактивного чата; конспекты используют модель выше.",
+        )
         if models:
             st.caption("Установленные модели: " + ", ".join(models))
         embedding_model = st.text_input(
@@ -1190,6 +1199,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "diarization_enabled": bool(diarization_enabled),
                     "ollama_url": ollama_url.strip(),
                     "llm_model": llm_model.strip(),
+                    "chat_model": chat_model.strip(),
                     "embedding_model": embedding_model.strip(),
                     "llm_num_ctx": int(llm_num_ctx),
                     "llm_timeout_seconds": int(llm_timeout),

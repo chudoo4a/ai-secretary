@@ -46,9 +46,10 @@ def ollama_chat(
     json_mode: bool = False,
     timeout: float | None = None,
     keep_alive: str | int | None = None,
+    model: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {
-        "model": config["llm_model"],
+        "model": model or config["llm_model"],
         "messages": messages,
         "stream": False,
         "options": {

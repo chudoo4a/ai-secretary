@@ -35,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "hf_token": "",
     "ollama_url": "http://127.0.0.1:11434",
     "llm_model": "qwen2.5-coder:7b",
+    "chat_model": "qwen2.5:3b",
     "embedding_model": "",
     "llm_num_ctx": 16384,
     "llm_timeout_seconds": 900,
@@ -141,6 +142,9 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     if not result["ollama_url"].startswith(("http://", "https://")):
         raise ConfigError("«ollama_url» должен начинаться с http:// или https://")
     result["llm_model"] = _as_text(result.get("llm_model"), "llm_model")
+    result["chat_model"] = _as_text(
+        result.get("chat_model") or result["llm_model"], "chat_model"
+    )
     result["embedding_model"] = _as_text(
         result.get("embedding_model"), "embedding_model", allow_empty=True
     )
