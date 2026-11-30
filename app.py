@@ -550,24 +550,40 @@ def render_library(config: dict[str, Any]) -> None:
     if "Без проекта" in grouped:
         ordered_keys.append("Без проекта")
 
-    visible_ids: list[int] = []
-    for key in ordered_keys:
-        items = grouped[key]
-        label = f"{key} ({len(items)})"
-        expanded = project_arg == key or (project_arg is None and key != "Без проекта")
-        with st.expander(label, expanded=expanded):
-            for m in items:
-                visible_ids.append(int(m["id"]))
-                st.caption(meeting_label(m))
-
     lookup = {meeting["id"]: meeting_label(meeting) for meeting in meetings}
-    default_id = visible_ids[0] if visible_ids else meetings[0]["id"]
+    selected_default = meetings[0]["id"]
+    if "library_selected_id" not in st.session_state and meetings:
+        st.session_state["library_selected_id"] = selected_default
     selected_id = st.selectbox(
         "Встреча",
         list(lookup),
-        index=list(lookup).index(default_id) if default_id in lookup else 0,
+        index=list(lookup).index(st.session_state.get("library_selected_id", selected_default))
+        if st.session_state.get("library_selected_id", selected_default) in lookup
+        else 0,
         format_func=lambda meeting_id: lookup.get(meeting_id, ""),
+        key="library_selected_select",
     )
+    st.session_state["library_selected_id"] = selected_id
+
+    for key in ordered_keys:
+        items = grouped[key]
+        label = f"{key} ({len(items)})"
+        expanded_project = project_arg == key or (project_arg is None and key != "Без проекта")
+        with st.expander(label, expanded=expanded_project):
+            for m in items:
+                is_active = int(m["id"]) == int(selected_id)
+                with st.expander(meeting_label(m), expanded=is_active):
+                    if not is_active:
+                        if st.button("Открыть", key=f"open_meeting_{m['id']}"):
+                            st.session_state["library_selected_id"] = int(m["id"])
+                            st.rerun()
+                    summary = (m.get("summary") or "").strip()
+                    if summary:
+                        st.markdown(summary)
+                    else:
+                        st.info("Конспект ещё не сформирован.")
+                    if m.get("error"):
+                        st.warning(m["error"])
     meeting = db.get_meeting(config, selected_id)
     if meeting is None:
         st.error("Встреча не найдена")
