@@ -276,5 +276,6 @@ def status_label(status: str) -> str:
         "done": "Готово",
         "error": "Ошибка",
         "duplicate": "Дубль",
+        "needs_diarization": "Ожидает диаризацию",
     }
     return mapping.get(status, status)

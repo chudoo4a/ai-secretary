@@ -15,7 +15,7 @@ from typing import Any
 
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
-from secretary.pipeline import resummarize_meeting
+from secretary.pipeline import diarize_meeting, resummarize_meeting
 from secretary.scanner import FolderScanner
 from secretary.utils import atomic_write_text
 
@@ -108,7 +108,11 @@ def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], que
         def cb(stage: str, progress: int, meeting_id: int) -> None:
             queue.put(("progress", stage, int(progress), int(meeting_id)))
 
-        pipeline.process_meeting(config, meeting, progress_cb=cb)
+        task = meeting.get("_task")
+        if task == "diarize":
+            pipeline.diarize_meeting(config, meeting, progress_cb=cb)
+        else:
+            pipeline.process_meeting(config, meeting, progress_cb=cb)
         queue.put(("done",))
     except Exception as exc:
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
@@ -124,6 +128,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
     proc.start()
     last_progress = time.monotonic()
     try:
+        task = meeting.get("_task")
         while True:
             try:
                 msg = queue.get(timeout=5)
@@ -138,7 +143,14 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 elif kind == "error":
                     err = str(msg[1])[:500]
                     logger.error("Ошибка подпроцесса обработки #%s: %s", meeting_id, err)
-                    db.fail_meeting(config, meeting_id, err)
+                    if task == "diarize":
+                        with db.connect(config) as conn:
+                            conn.execute(
+                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                                (err[:5000], now_iso(), meeting_id),
+                            )
+                    else:
+                        db.fail_meeting(config, meeting_id, err)
                     return
                 elif kind == "done":
                     proc.join(timeout=30)
@@ -149,7 +161,14 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     return
                 err = f"Подпроцесс обработки завершился аварийно (exit {proc.exitcode})"
                 logger.error("#%s %s", meeting_id, err)
-                db.fail_meeting(config, meeting_id, err)
+                if task == "diarize":
+                    with db.connect(config) as conn:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                            (err[:5000], now_iso(), meeting_id),
+                        )
+                else:
+                    db.fail_meeting(config, meeting_id, err)
                 return
             if time.monotonic() - last_progress > timeout:
                 logger.error("Таймаут обработки #%s (%ss), завершаю подпроцесс", meeting_id, timeout)
@@ -158,11 +177,15 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 if proc.is_alive():
                     proc.kill()
                     proc.join(timeout=5)
-                db.fail_meeting(
-                    config,
-                    meeting_id,
-                    f"Таймаут обработки ({timeout} сек). Файл слишком сложный или обработка зависла.",
-                )
+                err = f"Таймаут обработки ({timeout} сек). Файл слишком сложный или обработка зависла."
+                if task == "diarize":
+                    with db.connect(config) as conn:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                            (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                        )
+                else:
+                    db.fail_meeting(config, meeting_id, err)
                 return
     finally:
         try:
@@ -216,6 +239,19 @@ def process_queue(
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
+        processed += 1
+    while not (stop_event and stop_event.is_set()):
+        meeting = db.claim_diarization(config)
+        if meeting is None:
+            break
+        name = meeting["file_name"]
+        logger.info("Диаризация #%s %s", meeting["id"], name)
+        _set_progress(config, heartbeat, f"Подготовка диаризации: {name}", 1, int(meeting["id"]))
+        # run in same watchdog process infra by calling through wrapper? simple: direct with progress via kv
+        process_meeting_with_timeout(config, {**meeting, "_task": "diarize"}, heartbeat)
+        done = db.get_meeting(config, int(meeting["id"]))
+        if done and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
+            _set_progress(config, heartbeat, f"Диаризация готова: {name}", 100, int(meeting["id"]))
         processed += 1
     _set_progress(config, heartbeat, "Ожидание", 0, None)
     return processed

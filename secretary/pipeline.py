@@ -753,8 +753,10 @@ def process_meeting(
 
         diarization_enabled = bool(config.get("diarization_enabled"))
         max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
+        diarization_deferred = False
         if diarization_enabled and duration > max_diar_sec:
-            warnings.append(f"Диаризация пропущена: длительность {int(duration)}с > лимита {max_diar_sec}с")
+            warnings.append(f"Диаризация отложена: длительность {int(duration)}с > лимита {max_diar_sec}с (можно запустить отдельно)")
+            diarization_deferred = True
             diarization_enabled = False
         if diarization_enabled:
             try:
@@ -795,6 +797,8 @@ def process_meeting(
             duration,
             language,
         )
+        if diarization_deferred:
+            db.set_needs_diarization(config, meeting_id)
         if speaker_names:
             db.update_speaker_names(config, meeting_id, speaker_names)
             segments = db.get_segments(config, meeting_id)
@@ -851,6 +855,122 @@ def process_meeting(
     except Exception as exc:
         logger.exception("Ошибка обработки встречи #%s", meeting_id)
         db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}")
+
+
+def diarize_meeting(
+    config: dict[str, Any],
+    meeting: dict[str, Any],
+    progress_cb: Any | None = None,
+) -> None:
+    meeting_id = int(meeting["id"])
+
+    def report(stage: str, progress: int) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(stage, progress, meeting_id)
+        except Exception:
+            logger.exception("Не удалось обновить прогресс diarization #%s", meeting_id)
+
+    try:
+        current = db.get_meeting(config, meeting_id)
+        if current is None or current.get("status") != "done" or int(current.get("needs_diarization") or 0) != 2:
+            return
+        source = Path(current["source_path"])
+        if not source.exists():
+            raise FileNotFoundError(f"файл не найден: {source}")
+        report("Чтение аудио для диаризации", 10)
+        audio = decode_audio(source)
+        duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
+        max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
+        if duration > max_diar_sec:
+            # chunked diarization: process windows to reduce hang/OOM risk
+            sr = 16000
+            window = max_diar_sec
+            turns_all: list[tuple[float, float, str]] = []
+            speaker_counter = 0
+            chunks_n = max(1, int(math.ceil(len(audio) / (sr * window))))
+            for idx in range(chunks_n):
+                s0 = idx * sr * window
+                e0 = min(len(audio), (idx + 1) * sr * window)
+                offset = s0 / sr
+                report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                chunk_audio = audio[s0:e0]
+                try:
+                    turns = diarize(config, chunk_audio)
+                finally:
+                    del chunk_audio
+                    gc.collect()
+                    _clear_torch_cuda_cache()
+                # remap labels to unique global labels per window
+                local_map: dict[str, str] = {}
+                for _, _, lbl in turns:
+                    if lbl not in local_map:
+                        speaker_counter += 1
+                        local_map[lbl] = f"W{idx+1}_S{speaker_counter}"
+                for stt, endd, lbl in turns:
+                    turns_all.append((float(stt) + offset, float(endd) + offset, local_map.get(lbl, lbl)))
+        else:
+            report("Разделение спикеров", 40)
+            turns_all = diarize(config, audio)
+
+        segments = db.get_segments(config, meeting_id)
+        if not segments:
+            raise RuntimeError("нет сегментов для диаризации")
+        # assign speakers on full segments
+        segs2 = [{"start": float(s["start_sec"]), "end": float(s["end_sec"]), "text": s["text"], "speaker": ""} for s in segments]
+        label_map = assign_speakers(segs2, turns_all)
+        report("Сопоставление спикеров", 75)
+        speaker_names: dict[str, str] = {}
+        try:
+            speaker_names = identify_speakers_by_samples(config, audio, turns_all, label_map)
+        except Exception as exc:
+            logger.warning("Сопоставление спикеров не выполнено: %s", exc)
+        try:
+            auto_register_unknown_speakers(config, audio, turns_all, label_map, speaker_names, current)
+        except Exception as exc:
+            logger.warning("Автосоздание спикеров не выполнено: %s", exc)
+
+        del audio
+        gc.collect()
+        _clear_torch_cuda_cache()
+
+        # persist
+        transcript = build_transcript_text(segs2, speaker_names)
+        chunks = build_chunks(segs2, int(config.get("chunk_chars", 1400)))
+        with db.connect(config) as conn:
+            conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
+            conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
+            conn.executemany(
+                "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) VALUES(?,?,?,?,?)",
+                [(meeting_id, float(s["start"]), float(s["end"]), speaker_names.get(s.get("speaker", ""), s.get("speaker", "")), s["text"]) for s in segs2],
+            )
+            conn.executemany(
+                "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) VALUES(?,?,?,?,?,?)",
+                [(meeting_id, float(c["start"]), float(c["end"]), speaker_names.get(c.get("speaker", ""), c.get("speaker", "")), c["text"], c.get("embedding")) for c in chunks],
+            )
+            conn.execute(
+                "UPDATE meetings SET transcript=?, speaker_names=?, updated_at=?, error=NULL, needs_diarization=0 WHERE id=?",
+                (transcript, json.dumps(speaker_names, ensure_ascii=False), db.now_iso(), meeting_id),
+            )
+        try:
+            _add_embeddings(config, chunks)
+            db.save_chunk_embeddings(config, meeting_id, chunks)
+        except Exception:
+            logger.exception("Не удалось обновить эмбеддинги после диаризации #%s", meeting_id)
+        write_markdown(config, meeting_id, status_override="done")
+        report("Готово", 100)
+    except Exception as exc:
+        logger.exception("Ошибка диаризации встречи #%s", meeting_id)
+        with db.connect(config) as conn:
+            conn.execute("UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?", (f"Диаризация не выполнена: {exc}"[:5000], db.now_iso(), meeting_id))
+    finally:
+        try:
+            cur = db.get_meeting(config, meeting_id)
+            if cur and int(cur.get("needs_diarization") or 0) == 2:
+                db.finish_diarization(config, meeting_id)
+        except Exception:
+            pass
 
 
 def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:

@@ -403,9 +403,8 @@ def _queue_live(config: dict[str, Any]) -> None:
         for meeting in done_with_errors:
             with st.expander(f"#{meeting['id']} · {meeting.get('title') or meeting['file_name']}"):
                 st.warning(meeting["error"])
-                if st.button(
-                    "Пересобрать конспект", key=f"resummary_queue_{meeting['id']}"
-                ):
+                cols = st.columns(2)
+                if cols[0].button("Пересобрать конспект", key=f"resummary_queue_{meeting['id']}"):
                     if meeting["status"] != "done":
                         st.error("Сначала завершите обработку встречи")
                     elif db.set_needs_resummary(config, meeting["id"]):
@@ -413,6 +412,12 @@ def _queue_live(config: dict[str, Any]) -> None:
                         st.rerun()
                     else:
                         st.info("Пересборка уже запланирована")
+                if cols[1].button("Разделить спикеров", key=f"diarize_queue_{meeting['id']}"):
+                    if db.set_needs_diarization(config, meeting["id"]):
+                        st.success("Диаризация поставлена в очередь")
+                        st.rerun()
+                    else:
+                        st.info("Диаризация уже запланирована или недоступна")
 
 
 def render_queue(config: dict[str, Any]) -> None:
@@ -724,9 +729,13 @@ def render_library(config: dict[str, Any]) -> None:
             c2.write(f"Создано: {meeting.get('created_at')}")
             c2.write(f"Завершено: {meeting.get('finished_at') or '—'}`")
             pending = bool(meeting.get("needs_resummary"))
+            pending_diar = bool(meeting.get("needs_diarization"))
             if pending:
                 st.caption("Для этой встречи уже запланирована пересборка конспекта.")
-            if meeting["status"] == "done" and st.button(
+            if pending_diar:
+                st.caption("Для этой встречи запланирована диаризация спикеров.")
+            cols_act = st.columns(2)
+            if meeting["status"] == "done" and cols_act[0].button(
                 "Пересобрать конспект",
                 disabled=pending,
                 key=f"resummary_{meeting['id']}",
@@ -736,6 +745,16 @@ def render_library(config: dict[str, Any]) -> None:
                     st.rerun()
                 else:
                     st.info("Пересборка уже запланирована")
+            if meeting["status"] == "done" and cols_act[1].button(
+                "Разделить спикеров",
+                disabled=pending or pending_diar,
+                key=f"diarize_{meeting['id']}",
+            ):
+                if db.set_needs_diarization(config, meeting["id"]):
+                    st.success("Диаризация поставлена в очередь")
+                    st.rerun()
+                else:
+                    st.info("Диаризация уже запланирована")
             confirm = st.checkbox(
                 "Подтверждаю повторную расшифровку файла",
                 key=f"confirm_retry_{meeting['id']}",

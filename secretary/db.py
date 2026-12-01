@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     markdown_path TEXT,
     error TEXT,
     needs_resummary INTEGER NOT NULL DEFAULT 0,
+    needs_diarization INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -167,7 +168,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -194,6 +195,12 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE meetings ADD COLUMN project TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN project_manual INTEGER NOT NULL DEFAULT 0;
         CREATE INDEX IF NOT EXISTS idx_meetings_project ON meetings(project);
+        """,
+    ),
+    (
+        7,
+        """
+        ALTER TABLE meetings ADD COLUMN needs_diarization INTEGER NOT NULL DEFAULT 0;
         """,
     ),
 ]
@@ -448,6 +455,11 @@ def recover_processing(config: dict[str, Any]) -> int:
             "WHERE needs_resummary=2 AND status='done'",
             (now_iso(),),
         )
+        conn.execute(
+            "UPDATE meetings SET needs_diarization=1, updated_at=? "
+            "WHERE needs_diarization=2 AND status='done'",
+            (now_iso(),),
+        )
         return int(cursor.rowcount)
 
 
@@ -561,7 +573,7 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str) -> bool:
     with connect(config) as conn:
         cursor = conn.execute(
             "UPDATE meetings SET status='error', error=?, finished_at=?, "
-            "needs_resummary=0, updated_at=? WHERE id=? AND status='processing'",
+            "needs_resummary=0, needs_diarization=0, updated_at=? WHERE id=? AND status='processing'",
             (error[:5000], now_iso(), now_iso(), meeting_id),
         )
         return cursor.rowcount > 0
@@ -585,10 +597,10 @@ def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
         clear_hash = 1 if row["status"] == "duplicate" else 0
         force_process = 1 if row["status"] == "duplicate" else 0
         cursor = conn.execute(
-            "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, force_process=?, "
+            "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, needs_diarization=0, force_process=?, "
             "file_hash=CASE WHEN ? THEN NULL ELSE file_hash END, "
             "started_at=NULL, finished_at=NULL, updated_at=? "
-            "WHERE id=? AND status IN ('done','error','duplicate') AND needs_resummary=0",
+            "WHERE id=? AND status IN ('done','error','duplicate') AND needs_resummary=0 AND needs_diarization IN (0,1)",
             (force_process, clear_hash, now_iso(), meeting_id),
         )
         return cursor.rowcount > 0
@@ -602,6 +614,47 @@ def set_needs_resummary(config: dict[str, Any], meeting_id: int) -> bool:
             (now_iso(), meeting_id),
         )
         return cursor.rowcount > 0
+
+
+def set_needs_diarization(config: dict[str, Any], meeting_id: int) -> bool:
+    with connect(config) as conn:
+        cursor = conn.execute(
+            "UPDATE meetings SET needs_diarization=1, updated_at=? "
+            "WHERE id=? AND status='done' AND needs_resummary=0 AND needs_diarization=0",
+            (now_iso(), meeting_id),
+        )
+        return cursor.rowcount > 0
+
+
+def claim_diarization(config: dict[str, Any]) -> dict[str, Any] | None:
+    conn = connect(config)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM meetings WHERE needs_diarization=1 AND needs_resummary=0 AND status='done' "
+            "ORDER BY updated_at, id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        conn.execute(
+            "UPDATE meetings SET needs_diarization=2, error=NULL, updated_at=? WHERE id=?",
+            (now_iso(), row["id"]),
+        )
+        conn.commit()
+        result = dict(row)
+        result["needs_diarization"] = 2
+        return result
+    finally:
+        conn.close()
+
+
+def finish_diarization(config: dict[str, Any], meeting_id: int) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET needs_diarization=0, updated_at=? WHERE id=?",
+            (now_iso(), meeting_id),
+        )
 
 
 def list_meetings(
@@ -745,7 +798,7 @@ def update_metadata(
         cursor = conn.execute(
             "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=1, "
             "project=?, project_manual=?, speaker_names=?, updated_at=? "
-            "WHERE id=? AND status='done' AND needs_resummary=0",
+            "WHERE id=? AND status='done' AND needs_resummary=0 AND needs_diarization=0",
             (
                 title,
                 meeting_date,
