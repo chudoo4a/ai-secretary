@@ -164,6 +164,40 @@ class DbExtraTests(unittest.TestCase):
         m = db.get_meeting(self.config, mid)
         self.assertEqual(json.loads(m["speaker_names"]), {"Спикер 1": "Иванов"})
 
+    def test_update_metadata_participants_manual_and_signature(self) -> None:
+        db.init_db(self.config)
+        mid = self._make_done("M", "2026-01-01", "text")
+        ok = db.update_metadata(
+            self.config, mid, title="T2", meeting_date="2026-01-02",
+            participants=["Alice"], speaker_names={"S1": "Alice"}, project="P", project_manual=True,
+            participants_manual=False,
+        )
+        self.assertTrue(ok)
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(m["title"], "T2")
+        self.assertEqual(m["project"], "P")
+        self.assertEqual(int(m["participants_manual"]), 0)
+
+    def test_diarization_queue_claim_recover(self) -> None:
+        db.init_db(self.config)
+        mid = self._make_done("M", "2026-01-01", "text")
+        self.assertTrue(db.set_needs_diarization(self.config, mid))
+        self.assertEqual(int(db.get_meeting(self.config, mid)["needs_diarization"]), 1)
+        claimed = db.claim_diarization(self.config)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["id"], mid)
+        self.assertEqual(int(claimed["needs_diarization"]), 2)
+        # recover should move 2 -> 1
+        db.recover_processing(self.config)
+        self.assertEqual(int(db.get_meeting(self.config, mid)["needs_diarization"]), 1)
+
+    def test_delete_report(self) -> None:
+        db.init_db(self.config)
+        rid = db.insert_report(self.config, "t", "k", "p", "c", "a.md", "a.docx", "a.pdf")
+        paths = db.delete_report(self.config, rid)
+        self.assertEqual(paths["path_docx"], "a.docx")
+        self.assertIsNone(db.get_report(self.config, rid))
+
     def test_chat_messages_persist(self) -> None:
         db.init_db(self.config)
         self.assertEqual(db.list_chat_messages(self.config), [])

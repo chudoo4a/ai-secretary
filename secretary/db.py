@@ -292,7 +292,7 @@ def worker_status(config: dict[str, Any]) -> dict[str, Any]:
         rows = conn.execute(
             "SELECT key, value FROM kv WHERE key IN "
             "('worker_heartbeat','worker_state','worker_pid','last_scan',"
-            "'worker_stage','worker_progress','worker_progress_at','worker_meeting_id','worker_last_done_id','worker_last_done_name')"
+            "'worker_stage','worker_progress','worker_progress_at','worker_meeting_id','worker_last_done_id','worker_last_done_name','worker_last_error')"
         ).fetchall()
     data = {row["key"]: row["value"] for row in rows}
     try:
@@ -310,6 +310,7 @@ def worker_status(config: dict[str, Any]) -> dict[str, Any]:
         "meeting_id": data.get("worker_meeting_id"),
         "last_done_id": data.get("worker_last_done_id"),
         "last_done_name": data.get("worker_last_done_name", ""),
+        "last_error": data.get("worker_last_error", ""),
     }
 
 
@@ -790,9 +791,14 @@ def update_metadata(
     speaker_names: dict[str, str],
     project: str | None = None,
     project_manual: bool | None = None,
+    participants_manual: bool | None = None,
 ) -> bool:
     with connect(config) as conn:
-        row = conn.execute("SELECT project, project_manual, file_name, title FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+        row = conn.execute(
+            "SELECT project, project_manual, file_name, title, participants, participants_manual "
+            "FROM meetings WHERE id=?",
+            (meeting_id,),
+        ).fetchone()
         if row is None:
             return False
         if project is None:
@@ -804,14 +810,23 @@ def update_metadata(
             if not new_manual:
                 auto = _project_from_rules(config, title or row["title"] or "", row["file_name"] or "")
                 new_project = auto
+        if participants_manual is None:
+            try:
+                old_participants = json.loads(row["participants"] or "[]")
+            except Exception:
+                old_participants = []
+            new_participants_manual = 1 if list(participants) != list(old_participants) else int(row["participants_manual"] or 0)
+        else:
+            new_participants_manual = 1 if participants_manual else 0
         cursor = conn.execute(
-            "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=1, "
+            "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=?, "
             "project=?, project_manual=?, speaker_names=?, updated_at=? "
             "WHERE id=? AND status='done' AND needs_resummary=0 AND needs_diarization=0",
             (
                 title,
                 meeting_date,
                 json.dumps(participants, ensure_ascii=False),
+                new_participants_manual,
                 new_project,
                 new_manual,
                 json.dumps(speaker_names, ensure_ascii=False),

@@ -1023,6 +1023,10 @@ def diarize_meeting(
             auto_register_unknown_speakers(config, audio, turns_all, label_map, speaker_names, current)
         except Exception as exc:
             logger.warning("Автосоздание спикеров не выполнено: %s", exc)
+        # Apply mapping so transcript/chunks/segments carry resolved names.
+        for s in segs2:
+            sp = s.get("speaker") or ""
+            s["speaker"] = speaker_names.get(sp, sp)
 
         del audio
         gc.collect()
@@ -1054,8 +1058,8 @@ def diarize_meeting(
         write_markdown(config, meeting_id, status_override="done")
         # Refresh summary so it reflects speaker labels.
         try:
-            if db.set_needs_resummary(config, meeting_id):
-                logger.info("После диаризации #%s запланирована пересборка конспекта", meeting_id)
+            if not db.set_needs_resummary(config, meeting_id):
+                logger.warning("Не удалось поставить пересборку конспекта после диаризации #%s", meeting_id)
         except Exception:
             logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
         report("Готово", 100)

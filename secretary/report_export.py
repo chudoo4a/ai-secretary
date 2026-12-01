@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 from typing import Any
 
@@ -9,6 +10,8 @@ from docx.shared import Pt
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import ListFlowable, ListItem, Paragraph, SimpleDocTemplate, Spacer
 
 
@@ -80,14 +83,36 @@ def _esc(text: str) -> str:
     )
 
 
+def _register_cyrillic_font() -> tuple[str, str]:
+    candidates = [
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans", "DejaVuSans-Bold"),
+        ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "LiberationSans", "LiberationSans-Bold"),
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "NotoSans", "NotoSans-Bold"),
+    ]
+    for regular, bold, reg_name, bold_name in candidates:
+        try:
+            if not (os.path.exists(regular) and os.path.exists(bold)):
+                continue
+            if reg_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(reg_name, regular))
+            if bold_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(bold_name, bold))
+            return reg_name, bold_name
+        except Exception:
+            continue
+    # Fallback - may not support Cyrillic, but keeps export working.
+    return "Helvetica", "Helvetica-Bold"
+
+
 def markdown_to_pdf_bytes(markdown: str, title: str = "Отчёт") -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=2*cm, rightMargin=2*cm, topMargin=2*cm, bottomMargin=2*cm, title=title)
+    font_regular, font_bold = _register_cyrillic_font()
     styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name="BodyRU", parent=styles["Normal"], fontName="Helvetica", fontSize=10.5, leading=14, spaceAfter=6))
-    styles.add(ParagraphStyle(name="H1RU", parent=styles["Heading1"], fontName="Helvetica-Bold", fontSize=16, leading=20, spaceAfter=10))
-    styles.add(ParagraphStyle(name="H2RU", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=13, leading=17, spaceAfter=8))
-    styles.add(ParagraphStyle(name="H3RU", parent=styles["Heading3"], fontName="Helvetica-Bold", fontSize=11.5, leading=15, spaceAfter=6))
+    styles.add(ParagraphStyle(name="BodyRU", parent=styles["Normal"], fontName=font_regular, fontSize=10.5, leading=14, spaceAfter=6))
+    styles.add(ParagraphStyle(name="H1RU", parent=styles["Heading1"], fontName=font_bold, fontSize=16, leading=20, spaceAfter=10))
+    styles.add(ParagraphStyle(name="H2RU", parent=styles["Heading2"], fontName=font_bold, fontSize=13, leading=17, spaceAfter=8))
+    styles.add(ParagraphStyle(name="H3RU", parent=styles["Heading3"], fontName=font_bold, fontSize=11.5, leading=15, spaceAfter=6))
     story: list[Any] = []
     lines = _md_lines(markdown)
     i = 0

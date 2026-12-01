@@ -59,18 +59,24 @@ class WorkerTests(unittest.TestCase):
         worker.guarded("ok", lambda: called.append(1))
         self.assertEqual(called, [1])
 
-    def test_process_queue_handles_queued_and_resummary(self) -> None:
+    def test_process_queue_handles_queued_resummary_diarization(self) -> None:
         calls = []
         meeting = {"id": 1, "file_name": "a.mp4"}
         res = {"id": 2, "file_name": "b.mp4"}
+        diar = {"id": 3, "file_name": "c.mp4"}
         with mock.patch.object(db, "claim_next_queued", side_effect=[meeting, None]), \
              mock.patch.object(db, "claim_resummary", side_effect=[res, None]), \
-             mock.patch.object(db, "get_meeting", side_effect=[{"id":1,"status":"done","file_name":"a.mp4"}, {"id":2,"status":"done","file_name":"b.mp4","error":None}]), \
-             mock.patch.object(worker, "process_meeting_with_timeout", side_effect=lambda c, m, h: calls.append(("p", m["id"]))), \
+             mock.patch.object(db, "claim_diarization", side_effect=[diar, None]), \
+             mock.patch.object(db, "get_meeting", side_effect=[
+                 {"id":1,"status":"done","file_name":"a.mp4"},
+                 {"id":2,"status":"done","file_name":"b.mp4","error":None},
+                 {"id":3,"status":"done","file_name":"c.mp4","error":None},
+             ]), \
+             mock.patch.object(worker, "process_meeting_with_timeout", side_effect=lambda c, m, h: calls.append((m.get("_task","p"), m["id"]))), \
              mock.patch.object(worker, "resummarize_meeting", side_effect=lambda c, m: calls.append(("r", m["id"]))):
             count = worker.process_queue(self.config, None)
-        self.assertEqual(count, 2)
-        self.assertEqual(calls, [("p", 1), ("r", 2)])
+        self.assertEqual(count, 3)
+        self.assertEqual(calls, [("p", 1), ("r", 2), ("diarize", 3)])
 
     def test_run_once_scans_and_processes(self) -> None:
         with mock.patch.object(worker, "ROOT", self.root), \

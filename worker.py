@@ -254,6 +254,8 @@ def process_queue(
         process_meeting_with_timeout(config, {**meeting, "_task": "diarize"}, heartbeat)
         done = db.get_meeting(config, int(meeting["id"]))
         if done and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
+            db.kv_set(config, "worker_last_done_id", str(done["id"]))
+            db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Диаризация готова: {name}", 100, int(meeting["id"]))
         processed += 1
     _set_progress(config, heartbeat, "Ожидание", 0, None)

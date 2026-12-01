@@ -28,6 +28,7 @@ from secretary.utils import (
     format_ts,
     hash_password,
     parse_date,
+    secure_chmod,
     slugify,
     status_label,
     verify_password,
@@ -789,7 +790,18 @@ def render_library(config: dict[str, Any]) -> None:
                         if name.strip()
                     },
                 }
-                if db.update_metadata(config, meeting["id"], update):
+                ok = db.update_metadata(
+                    config,
+                    meeting["id"],
+                    title=update["title"],
+                    meeting_date=update["meeting_date"],
+                    participants=update["participants"],
+                    speaker_names=update["speaker_names"],
+                    project=update["project"],
+                    project_manual=bool(update["project_manual"]),
+                    participants_manual=bool(update["participants_manual"]),
+                )
+                if ok:
                     st.success("Метаданные сохранены")
                 else:
                     st.error("Метаданные изменились в другой задаче. Обновите страницу.")
