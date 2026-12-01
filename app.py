@@ -344,7 +344,7 @@ def render_overview(config: dict[str, Any]) -> None:
             idx = int(rows[0])
             if 0 <= idx < len(recent):
                 st.session_state["library_selected_id"] = int(recent[idx]["id"])
-                st.session_state["nav_page"] = "Библиотека"
+                st.session_state["nav_page_pending"] = "Библиотека"
                 st.rerun()
     else:
         st.info("Пока нет обработанных встреч.")
@@ -1712,6 +1712,9 @@ except (ConfigError, OSError, RuntimeError) as exc:
     st.error(f"Не удалось запустить приложение: {exc}")
     st.stop()
 check_password(config)
+pending = st.session_state.pop("nav_page_pending", None)
+if pending in PAGES:
+    st.session_state["nav_page"] = pending
 page = render_sidebar(config)
 if page == "Обзор":
     render_overview(config)
