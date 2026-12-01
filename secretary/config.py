@@ -34,9 +34,12 @@ DEFAULTS: dict[str, Any] = {
     "diarization_enabled": False,
     "hf_token": "",
     "ollama_url": "http://127.0.0.1:11434",
+    "llm_provider": "ollama",
+    "llm_api_key": "",
     "llm_model": "qwen2.5-coder:7b",
     "chat_model": "qwen2.5:3b",
     "embedding_model": "",
+    "embedding_provider": "ollama",
     "llm_num_ctx": 16384,
     "llm_timeout_seconds": 900,
     "summary_chunk_chars": 16000,
@@ -144,6 +147,10 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     result["ollama_url"] = _as_text(result.get("ollama_url"), "ollama_url").rstrip("/")
     if not result["ollama_url"].startswith(("http://", "https://")):
         raise ConfigError("«ollama_url» должен начинаться с http:// или https://")
+    result["llm_provider"] = _as_text(result.get("llm_provider") or "ollama", "llm_provider").lower()
+    if result["llm_provider"] not in {"ollama", "openai"}:
+        raise ConfigError("«llm_provider» должен быть ollama или openai")
+    result["llm_api_key"] = _as_text(result.get("llm_api_key"), "llm_api_key", allow_empty=True)
     result["llm_model"] = _as_text(result.get("llm_model"), "llm_model")
     result["chat_model"] = _as_text(
         result.get("chat_model") or result["llm_model"], "chat_model"
@@ -151,6 +158,12 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     result["embedding_model"] = _as_text(
         result.get("embedding_model"), "embedding_model", allow_empty=True
     )
+    result["embedding_provider"] = _as_text(
+        result.get("embedding_provider") or result["llm_provider"] or "ollama",
+        "embedding_provider",
+    ).lower()
+    if result["embedding_provider"] not in {"ollama", "openai"}:
+        raise ConfigError("«embedding_provider» должен быть ollama или openai")
     result["hf_token"] = _as_text(result.get("hf_token"), "hf_token", allow_empty=True)
     result["ui_password"] = _as_text(
         result.get("ui_password"), "ui_password", allow_empty=True

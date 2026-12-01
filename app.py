@@ -304,24 +304,25 @@ def render_overview(config: dict[str, Any]) -> None:
     models, error = connected_models(config)
     with st.container(border=True):
         st.subheader("Модели")
+        provider = config.get("llm_provider", "ollama")
         if error:
             st.error(error)
         else:
-            st.write("Ollama доступна. Установленные модели: " + ", ".join(models))
-            for key, label in (("llm_model", "конспектов"), ("chat_model", "чата")):
-                model = config.get(key) or config["llm_model"]
-                if model not in models:
-                    st.warning(
-                        f"Модель для {label} «{model}» не установлена. "
-                        f"Выполните: ollama pull {model}"
-                    )
-            if config.get("embedding_model") and config["embedding_model"] not in models:
-                st.warning(
-                    f"Модель эмбеддингов «{config['embedding_model']}» не установлена."
-                )
+            if provider == "ollama":
+                st.write("Ollama доступна. Установленные модели: " + ", ".join(models))
+                for key, label in (("llm_model", "конспектов"), ("chat_model", "чата")):
+                    model = config.get(key) or config["llm_model"]
+                    if model and models and model not in models:
+                        st.warning(f"Модель для {label} «{model}» не установлена. Выполните: ollama pull {model}")
+            else:
+                st.write(f"Провайдер: OpenAI-compatible ({config.get('ollama_url')}).")
+                if models:
+                    st.caption("Доступные модели: " + ", ".join(models[:20]))
+            if config.get("embedding_model") and config.get("embedding_provider", "ollama") == "ollama" and models and config["embedding_model"] not in models:
+                st.warning(f"Модель эмбеддингов «{config['embedding_model']}» не установлена в Ollama.")
         st.caption(
             f"Whisper: {config['whisper_model']} · устройство: {config['whisper_device']} · "
-            f"язык: {config['language'] or 'авто'}"
+            f"язык: {config['language'] or 'авто'} · LLM: {provider}"
         )
     st.subheader("Последние встречи")
     recent = db.list_meetings(config, limit=12)
@@ -1278,29 +1279,53 @@ def render_settings(config: dict[str, Any]) -> None:
             value=False,
             help="Снимает сохранённый токен из config.json; diarization после этого работать не будет.",
         )
-        st.subheader("Ollama")
-        ollama_url = st.text_input(
-            "URL Ollama",
-            value=config["ollama_url"],
-            help="Адрес локального Ollama API. Обычно http://127.0.0.1:11434.",
+        st.subheader("LLM / Модели")
+        llm_provider = st.selectbox(
+            "Провайдер LLM",
+            ["ollama", "openai"],
+            index=["ollama", "openai"].index(config.get("llm_provider", "ollama"))
+            if config.get("llm_provider", "ollama") in ["ollama", "openai"] else 0,
+            help="ollama — локально; openai — любой OpenAI-compatible API (OpenRouter, Groq, Together, LM Studio и др., включая бесплатные модели/лимиты провайдера).",
         )
+        ollama_url = st.text_input(
+            "Base URL API",
+            value=config["ollama_url"],
+            help="Для Ollama: http://127.0.0.1:11434. Для OpenAI-compatible: base URL, например https://openrouter.ai/api или https://api.groq.com/openai",
+        )
+        llm_api_key_set = bool(str(config.get("llm_api_key") or "").strip())
+        llm_api_key = st.text_input(
+            "Новый API key (OpenAI-compatible)",
+            value="",
+            type="password",
+            placeholder="установлен" if llm_api_key_set else "не задан",
+            help="Для внешних OpenAI-compatible провайдеров. Пусто — не менять. Для Ollama обычно не нужен.",
+        )
+        clear_llm_api_key = st.checkbox("Удалить сохранённый API key", value=False)
         llm_model = st.text_input(
             "Модель для конспектов",
             value=config["llm_model"],
-            help="Модель Ollama для конспектов/пересборки встреч. Нужна более точная и стабильная модель, скорость менее критична.",
+            help="Имя модели провайдера. Для OpenAI-compatible указывайте точный id модели (например, бесплатную модель OpenRouter/Groq).",
         )
         chat_model = st.text_input(
             "Модель для чата",
             value=config.get("chat_model") or config["llm_model"],
-            help="Модель для интерактивного чата. Для быстрых ответов выбирайте лёгкую модель; для абстракций — 7B/8B при достаточной памяти.",
+            help="Модель для чата. Можно поставить более лёгкую/быструю модель того же провайдера.",
         )
         if models:
-            st.caption("Установленные модели: " + ", ".join(models))
+            st.caption("Установленные/доступные модели: " + ", ".join(models[:30]))
+        embedding_provider = st.selectbox(
+            "Провайдер эмбеддингов",
+            ["ollama", "openai"],
+            index=["ollama", "openai"].index(config.get("embedding_provider", "ollama"))
+            if config.get("embedding_provider", "ollama") in ["ollama", "openai"] else 0,
+            help="Для семантического поиска. Можно оставить локальный ollama даже при внешнем LLM.",
+        )
         embedding_model = st.text_input(
             "Модель эмбеддингов (пусто — поиск только по словам)",
             value=config.get("embedding_model", ""),
-            help="Опциональная модель эмбеддингов Ollama для семантического поиска/чата. Пусто — только FTS/лексический поиск.",
+            help="ID модели эмбеддингов выбранного провайдера. Пусто — отключить векторный поиск.",
         )
+        st.caption("⚠️ При внешнем провайдере расшифровки/фрагменты встреч отправляются во внешний API. Используйте это осознанно.")
         llm_num_ctx = st.number_input(
             "Контекст модели, токенов",
             min_value=512,
@@ -1424,9 +1449,11 @@ def render_settings(config: dict[str, Any]) -> None:
                     "whisper_compute_type": whisper_compute_type.strip(),
                     "diarization_enabled": bool(diarization_enabled),
                     "ollama_url": ollama_url.strip(),
+                    "llm_provider": llm_provider,
                     "llm_model": llm_model.strip(),
                     "chat_model": chat_model.strip(),
                     "embedding_model": embedding_model.strip(),
+                    "embedding_provider": embedding_provider,
                     "llm_num_ctx": int(llm_num_ctx),
                     "llm_timeout_seconds": int(llm_timeout),
                     "summary_chunk_chars": int(summary_chunk_chars),
@@ -1446,6 +1473,10 @@ def render_settings(config: dict[str, Any]) -> None:
                     updates["hf_token"] = ""
                 elif hf_token.strip():
                     updates["hf_token"] = hf_token.strip()
+                if clear_llm_api_key:
+                    updates["llm_api_key"] = ""
+                elif llm_api_key.strip():
+                    updates["llm_api_key"] = llm_api_key.strip()
                 try:
                     save_config(updates)
                 except (ConfigError, OSError) as exc:

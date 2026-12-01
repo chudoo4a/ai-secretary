@@ -1,43 +1,104 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import requests
 
 
-class OllamaError(RuntimeError):
+class LLMError(RuntimeError):
     pass
 
 
-def _url(config: dict[str, Any], path: str) -> str:
-    return config["ollama_url"].rstrip("/") + path
+# Backward-compatible alias
+OllamaError = LLMError
 
 
-def _post(
-    config: dict[str, Any], path: str, payload: dict[str, Any], timeout: float
-) -> dict[str, Any]:
+def _provider(config: dict[str, Any], purpose: str = "chat") -> str:
+    if purpose == "embedding":
+        p = str(config.get("embedding_provider") or config.get("llm_provider") or "ollama").lower()
+    else:
+        p = str(config.get("llm_provider") or "ollama").lower()
+    return p if p in {"ollama", "openai"} else "ollama"
+
+
+def _base_url(config: dict[str, Any]) -> str:
+    return str(config.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
+
+
+def _headers(config: dict[str, Any]) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    key = str(config.get("llm_api_key") or "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout: float, headers: dict[str, str], provider: str) -> dict[str, Any]:
     try:
-        response = requests.post(_url(config, path), json=payload, timeout=timeout)
+        response = requests.post(url, json=payload, timeout=timeout, headers=headers)
     except requests.RequestException as exc:
-        raise OllamaError(f"Ollama недоступен по адресу {config['ollama_url']}: {exc}") from exc
+        raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
     if response.status_code >= 400:
-        raise OllamaError(f"Ollama вернул ошибку {response.status_code}: {response.text[:800]}")
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
     try:
         data = response.json()
     except ValueError as exc:
-        raise OllamaError("Ollama вернул некорректный ответ") from exc
+        raise LLMError(f"{provider} вернул некорректный ответ") from exc
     return data if isinstance(data, dict) else {"value": data}
 
 
 def list_models(config: dict[str, Any], timeout: float = 5) -> list[str]:
+    provider = _provider(config)
+    if provider == "openai":
+        try:
+            data = _post_json_get(_base_url(config) + "/v1/models", timeout, _headers(config), "OpenAI-compatible")
+        except LLMError:
+            # many free endpoints don't support /v1/models; don't break UI
+            return []
+        items = data.get("data", []) if isinstance(data, dict) else []
+        return sorted(str(m.get("id")) for m in items if isinstance(m, dict) and m.get("id"))
     try:
-        response = requests.get(_url(config, "/api/tags"), timeout=timeout)
+        response = requests.get(_base_url(config) + "/api/tags", timeout=timeout)
         response.raise_for_status()
         data = response.json()
     except (requests.RequestException, ValueError) as exc:
-        raise OllamaError(f"Ollama недоступен: {exc}") from exc
+        raise LLMError(f"Ollama недоступен: {exc}") from exc
     models = data.get("models", []) if isinstance(data, dict) else []
     return sorted(str(model.get("name")) for model in models if model.get("name"))
+
+
+def _post_json_get(url: str, timeout: float, headers: dict[str, str], provider: str) -> dict[str, Any]:
+    try:
+        response = requests.get(url, timeout=timeout, headers=headers)
+    except requests.RequestException as exc:
+        raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
+    if response.status_code >= 400:
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise LLMError(f"{provider} вернул некорректный ответ") from exc
+    return data if isinstance(data, dict) else {"value": data}
+
+
+def _extract_openai_content(data: dict[str, Any]) -> str:
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices:
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str):
+            return content.strip()
+        # some providers return list parts
+        if isinstance(content, list):
+            parts = []
+            for p in content:
+                if isinstance(p, dict) and isinstance(p.get("text"), str):
+                    parts.append(p["text"])
+                elif isinstance(p, str):
+                    parts.append(p)
+            return "".join(parts).strip()
+    raise LLMError("OpenAI-compatible API вернул пустой ответ")
 
 
 def ollama_chat(
@@ -48,8 +109,26 @@ def ollama_chat(
     keep_alive: str | int | None = None,
     model: str | None = None,
 ) -> str:
-    payload: dict[str, Any] = {
-        "model": model or config["llm_model"],
+    provider = _provider(config, "chat")
+    timeout = timeout or float(config.get("llm_timeout_seconds", 900))
+    model_name = model or config["llm_model"]
+    if provider == "openai":
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": 0.2,
+            "stream": False,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        data = _post_json(_base_url(config) + "/v1/chat/completions", payload, timeout, _headers(config), "OpenAI-compatible")
+        content = _extract_openai_content(data)
+        if not content:
+            raise LLMError("OpenAI-compatible API вернул пустой ответ")
+        return content
+
+    payload = {
+        "model": model_name,
         "messages": messages,
         "stream": False,
         "options": {
@@ -61,42 +140,36 @@ def ollama_chat(
         payload["format"] = "json"
     if keep_alive is not None:
         payload["keep_alive"] = keep_alive
-    data = _post(
-        config,
-        "/api/chat",
-        payload,
-        timeout or float(config.get("llm_timeout_seconds", 900)),
-    )
+    data = _post_json(_base_url(config) + "/api/chat", payload, timeout, {}, "Ollama")
     message = data.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not content or not str(content).strip():
-        raise OllamaError("Ollama вернул пустой ответ")
+        raise LLMError("Ollama вернул пустой ответ")
     return str(content).strip()
 
 
 def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> list[float]:
     model = config.get("embedding_model") or ""
     if not model:
-        raise OllamaError("Модель эмбеддингов не настроена")
+        raise LLMError("Модель эмбеддингов не настроена")
+    provider = _provider(config, "embedding")
+    if provider == "openai":
+        payload = {"model": model, "input": text}
+        data = _post_json(_base_url(config) + "/v1/embeddings", payload, timeout, _headers(config), "OpenAI-compatible")
+        items = data.get("data")
+        if isinstance(items, list) and items and isinstance(items[0], dict) and isinstance(items[0].get("embedding"), list):
+            return [float(v) for v in items[0]["embedding"]]
+        raise LLMError("OpenAI-compatible API не вернул эмбеддинг")
+
     try:
-        data = _post(
-            config,
-            "/api/embed",
-            {"model": model, "input": text},
-            timeout,
-        )
+        data = _post_json(_base_url(config) + "/api/embed", {"model": model, "input": text}, timeout, {}, "Ollama")
         embeddings = data.get("embeddings")
         if isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list):
             return [float(value) for value in embeddings[0]]
-    except OllamaError:
+    except LLMError:
         pass
-    data = _post(
-        config,
-        "/api/embeddings",
-        {"model": model, "prompt": text},
-        timeout,
-    )
+    data = _post_json(_base_url(config) + "/api/embeddings", {"model": model, "prompt": text}, timeout, {}, "Ollama")
     embedding = data.get("embedding")
     if not isinstance(embedding, list):
-        raise OllamaError("Ollama не вернул эмбеддинг")
+        raise LLMError("Ollama не вернул эмбеддинг")
     return [float(value) for value in embedding]
