@@ -588,11 +588,17 @@ def _render_library_tree_sidebar(config: dict[str, Any]) -> None:
                 months.setdefault(month, []).append(m)
             for month in sorted(months.keys(), reverse=True):
                 month_items = months[month]
-                with st.expander(f"🗓 {month} ({len(month_items)})", expanded=False):
+                mk = f"lib_month_open::{project_key}::{month}"
+                is_open = bool(st.session_state.get(mk, False))
+                mlabel = f"{'▾' if is_open else '▸'} 🗓 {month} ({len(month_items)})"
+                if st.button(mlabel, key=f"tree_month_{project_key}_{month}", use_container_width=True):
+                    st.session_state[mk] = not is_open
+                    st.rerun()
+                if is_open:
                     for m in month_items:
                         mid = int(m["id"])
                         title = m.get("title") or m["file_name"]
-                        prefix = "▶ " if mid == selected_id else "• "
+                        prefix = "▶ " if mid == selected_id else "  • "
                         if st.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
                             st.session_state["library_selected_id"] = mid
                             st.rerun()
