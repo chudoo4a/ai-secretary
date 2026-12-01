@@ -473,6 +473,71 @@ def recover_processing(config: dict[str, Any]) -> int:
         return int(cursor.rowcount)
 
 
+def replace_meeting_artifacts(
+    config: dict[str, Any],
+    meeting_id: int,
+    segments: list[dict[str, Any]],
+    chunks: list[dict[str, Any]],
+    transcript: str,
+    *,
+    speaker_names: dict[str, str] | None = None,
+    duration: float | None = None,
+    language: str | None = None,
+    needs_diarization: int | None = None,
+    needs_resummary: int | None = None,
+    error: str | None = None,
+    clear_error: bool = False,
+) -> None:
+    with connect(config) as conn:
+        conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
+        conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
+        conn.executemany(
+            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) VALUES(?,?,?,?,?)",
+            [
+                (
+                    meeting_id,
+                    float(segment.get("start", segment.get("start_sec", 0.0))),
+                    float(segment.get("end", segment.get("end_sec", 0.0))),
+                    segment.get("speaker") or "",
+                    segment.get("text", ""),
+                )
+                for segment in segments
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) VALUES(?,?,?,?,?,?)",
+            [
+                (
+                    meeting_id,
+                    float(chunk.get("start", chunk.get("start_sec", 0.0))),
+                    float(chunk.get("end", chunk.get("end_sec", 0.0))),
+                    chunk.get("speaker") or "",
+                    chunk.get("text", ""),
+                    chunk.get("embedding"),
+                )
+                for chunk in chunks
+            ],
+        )
+        sets = ["transcript=?", "updated_at=?"]
+        vals: list[Any] = [transcript, now_iso()]
+        if speaker_names is not None:
+            sets.append("speaker_names=?"); vals.append(json.dumps(speaker_names, ensure_ascii=False))
+        if duration is not None:
+            sets.append("duration_sec=?"); vals.append(duration)
+        if language is not None:
+            sets.append("language=?"); vals.append(language)
+        if needs_diarization is not None:
+            sets.append("needs_diarization=?"); vals.append(int(needs_diarization))
+        if needs_resummary is not None:
+            sets.append("needs_resummary=?"); vals.append(int(needs_resummary))
+        if clear_error:
+            sets.append("error=NULL")
+        elif error is not None:
+            sets.append("error=?"); vals.append(str(error)[:5000])
+        vals.append(meeting_id)
+        conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE id=?", vals)
+
+
 def save_transcription(
     config: dict[str, Any],
     meeting_id: int,
@@ -482,42 +547,9 @@ def save_transcription(
     duration_sec: float,
     language: str,
 ) -> None:
-    with connect(config) as conn:
-        conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
-        conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
-        conn.executemany(
-            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) "
-            "VALUES(?, ?, ?, ?, ?)",
-            [
-                (
-                    meeting_id,
-                    float(segment["start"]),
-                    float(segment["end"]),
-                    segment.get("speaker") or "",
-                    segment["text"],
-                )
-                for segment in segments
-            ],
-        )
-        conn.executemany(
-            "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) "
-            "VALUES(?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    meeting_id,
-                    float(chunk["start"]),
-                    float(chunk["end"]),
-                    chunk.get("speaker") or "",
-                    chunk["text"],
-                    chunk.get("embedding"),
-                )
-                for chunk in chunks
-            ],
-        )
-        conn.execute(
-            "UPDATE meetings SET transcript=?, duration_sec=?, language=?, updated_at=? WHERE id=?",
-            (transcript, duration_sec, language, now_iso(), meeting_id),
-        )
+    replace_meeting_artifacts(
+        config, meeting_id, segments, chunks, transcript, duration=duration_sec, language=language
+    )
 
 
 def save_summary(

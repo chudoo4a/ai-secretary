@@ -212,6 +212,49 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
     return turns
 
 
+def _reconcile_chunked_turns(config: dict[str, Any], audio: Any, turns_by_window: list[tuple[float, list[tuple[float, float, str]]]]) -> list[tuple[float, float, str]]:
+    """Cross-window speaker reconciliation; falls back to unique per-window labels."""
+    try:
+        import torch
+        from pyannote.audio import Inference, Model
+        from secretary.speaker_reconcile import reconcile_chunked_turns
+
+        previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
+        os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+        try:
+            try:
+                model = Model.from_pretrained("pyannote/wespeaker-voxceleb-resnet34-LM", token=config.get("hf_token") or None)
+            except TypeError:
+                model = Model.from_pretrained("pyannote/wespeaker-voxceleb-resnet34-LM", use_auth_token=config.get("hf_token") or None)
+            inference = Inference(model, window="whole")
+            try:
+                inference.to(torch.device("cpu"))
+            except Exception:
+                pass
+            result = reconcile_chunked_turns(audio, turns_by_window, inference)
+        finally:
+            if previous is None:
+                os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+            else:
+                os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
+        if result:
+            return result
+    except Exception as exc:
+        logger.warning("Не удалось склеить спикеров между окнами: %s", exc)
+    # fallback: unique labels per window
+    fallback: list[tuple[float, float, str]] = []
+    speaker_counter = 0
+    for widx, (offset, turns) in enumerate(turns_by_window):
+        local: dict[str, str] = {}
+        for st, en, lbl in turns:
+            if lbl not in local:
+                speaker_counter += 1
+                local[lbl] = f"W{widx+1}_S{speaker_counter}"
+            fallback.append((float(st)+offset, float(en)+offset, local[lbl]))
+    fallback.sort(key=lambda x: (x[0], x[1]))
+    return fallback
+
+
 def assign_speakers(
     segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
 ) -> dict[str, str]:
@@ -980,8 +1023,7 @@ def diarize_meeting(
             # chunked diarization: process windows to reduce hang/OOM risk
             sr = 16000
             window = max_diar_sec
-            turns_all: list[tuple[float, float, str]] = []
-            speaker_counter = 0
+            turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
             chunks_n = max(1, int(math.ceil(len(audio) / (sr * window))))
             for idx in range(chunks_n):
                 s0 = idx * sr * window
@@ -995,14 +1037,9 @@ def diarize_meeting(
                     del chunk_audio
                     gc.collect()
                     _clear_torch_cuda_cache()
-                # remap labels to unique global labels per window
-                local_map: dict[str, str] = {}
-                for _, _, lbl in turns:
-                    if lbl not in local_map:
-                        speaker_counter += 1
-                        local_map[lbl] = f"W{idx+1}_S{speaker_counter}"
-                for stt, endd, lbl in turns:
-                    turns_all.append((float(stt) + offset, float(endd) + offset, local_map.get(lbl, lbl)))
+                turns_by_window.append((offset, [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]))
+            report("Склейка спикеров между окнами", 72)
+            turns_all = _reconcile_chunked_turns(config, audio, turns_by_window)
         else:
             report("Разделение спикеров", 40)
             turns_all = diarize(config, audio)
@@ -1032,29 +1069,23 @@ def diarize_meeting(
         gc.collect()
         _clear_torch_cuda_cache()
 
-        # persist
-        transcript = build_transcript_text(segs2, speaker_names)
+        # persist via centralized DB helper
+        transcript = build_transcript_text(segs2, {})
         chunks = build_chunks(segs2, int(config.get("chunk_chars", 1400)))
-        with db.connect(config) as conn:
-            conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
-            conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
-            conn.executemany(
-                "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) VALUES(?,?,?,?,?)",
-                [(meeting_id, float(s["start"]), float(s["end"]), speaker_names.get(s.get("speaker", ""), s.get("speaker", "")), s["text"]) for s in segs2],
-            )
-            conn.executemany(
-                "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) VALUES(?,?,?,?,?,?)",
-                [(meeting_id, float(c["start"]), float(c["end"]), speaker_names.get(c.get("speaker", ""), c.get("speaker", "")), c["text"], c.get("embedding")) for c in chunks],
-            )
-            conn.execute(
-                "UPDATE meetings SET transcript=?, speaker_names=?, updated_at=?, error=NULL, needs_diarization=0 WHERE id=?",
-                (transcript, json.dumps(speaker_names, ensure_ascii=False), db.now_iso(), meeting_id),
-            )
         try:
             _add_embeddings(config, chunks)
-            db.save_chunk_embeddings(config, meeting_id, chunks)
         except Exception:
-            logger.exception("Не удалось обновить эмбеддинги после диаризации #%s", meeting_id)
+            logger.exception("Не удалось посчитать эмбеддинги после диаризации #%s", meeting_id)
+        db.replace_meeting_artifacts(
+            config,
+            meeting_id,
+            segs2,
+            chunks,
+            transcript,
+            speaker_names=speaker_names,
+            needs_diarization=0,
+            clear_error=True,
+        )
         write_markdown(config, meeting_id, status_override="done")
         # Refresh summary so it reflects speaker labels.
         try:
