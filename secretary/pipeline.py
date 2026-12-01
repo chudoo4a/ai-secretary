@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import math
 import os
 import tempfile
 import wave
@@ -23,6 +24,9 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+CHUNK_SECONDS = 15 * 60
+CHUNK_OVERLAP_SECONDS = 0
 
 SYSTEM_PROMPT = (
     "Ты — личный секретарь по деловым встречам. Отвечай по-русски, "
@@ -65,46 +69,55 @@ def _write_wav(audio: Any, path: Path) -> None:
         handle.writeframes(pcm.tobytes())
 
 
+def _load_whisper_model(config: dict[str, Any], device: str, compute_type: str) -> Any:
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        config["whisper_model"],
+        device=device,
+        compute_type=compute_type,
+        download_root=str(Path(config["models_dir"]).expanduser()),
+    )
+
+
+def _transcribe_with_model(
+    model: Any, audio: Any, config: dict[str, Any]
+) -> tuple[list[dict[str, Any]], str]:
+    language = config.get("language") or None
+    iterator, info = model.transcribe(
+        audio,
+        language=language,
+        beam_size=5,
+        vad_filter=True,
+        condition_on_previous_text=False,
+        word_timestamps=False,
+    )
+    segments: list[dict[str, Any]] = []
+    for segment in iterator:
+        text = segment.text.strip()
+        if not text:
+            continue
+        segments.append(
+            {
+                "start": float(segment.start),
+                "end": float(segment.end),
+                "text": text,
+                "speaker": "",
+            }
+        )
+    detected = str(getattr(info, "language", "") or config.get("language") or "")
+    return segments, detected
+
+
 def _run_whisper(
     audio: Any,
     config: dict[str, Any],
     device: str,
     compute_type: str,
 ) -> tuple[list[dict[str, Any]], str, str]:
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(
-        config["whisper_model"],
-        device=device,
-        compute_type=compute_type,
-        download_root=str(Path(config["models_dir"]).expanduser()),
-    )
+    model = _load_whisper_model(config, device, compute_type)
     try:
-        language = config.get("language") or None
-        iterator, info = model.transcribe(
-            audio,
-            language=language,
-            beam_size=5,
-            vad_filter=True,
-            condition_on_previous_text=False,
-            word_timestamps=False,
-        )
-        segments: list[dict[str, Any]] = []
-        for segment in iterator:
-            text = segment.text.strip()
-            if not text:
-                continue
-            segments.append(
-                {
-                    "start": float(segment.start),
-                    "end": float(segment.end),
-                    "text": text,
-                    "speaker": "",
-                }
-            )
-            if len(segments) % 50 == 0:
-                logger.info("Распознано фрагментов: %s", len(segments))
-        detected = str(getattr(info, "language", "") or config.get("language") or "")
+        segments, detected = _transcribe_with_model(model, audio, config)
         return segments, detected, device
     finally:
         del model
@@ -616,20 +629,92 @@ def process_meeting(
             raise RuntimeError("файл изменился во время обработки; повторите сканирование")
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
         logger.info("Длительность: %s", format_ts(duration))
-        report("Распознавание речи", 35)
-        logger.info("Распознаю речь моделью %s", config["whisper_model"])
-        segments, language, used_device = transcribe(config, audio)
-        if not segments:
-            raise RuntimeError("речь не распознана")
+
+        sr = 16000
+        total_chunks = max(1, int(math.ceil(len(audio) / (sr * CHUNK_SECONDS)))) if len(audio) else 1
+        segments: list[dict[str, Any]] = []
         warnings: list[str] = []
         speaker_names: dict[str, str] = {}
+        used_device = str(config.get("whisper_device", "auto"))
+        language = str(config.get("language") or "")
+
+        # load whisper once; reuse across chunks
+        device = str(config.get("whisper_device", "auto"))
+        compute_type = str(config.get("whisper_compute_type", "auto"))
+        whisper_model = None
+        used_device = device
+        try:
+            try:
+                whisper_model = _load_whisper_model(config, device, compute_type)
+                used_device = device
+            except Exception as exc:
+                if device == "cpu":
+                    raise
+                logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
+                gc.collect()
+                try:
+                    whisper_model = _load_whisper_model(config, "cpu", "int8")
+                    used_device = "cpu"
+                except Exception:
+                    gc.collect()
+                    whisper_model = _load_whisper_model(config, "cpu", "float32")
+                    used_device = "cpu"
+
+            for idx in range(total_chunks):
+                start_sample = idx * sr * CHUNK_SECONDS
+                end_sample = min(len(audio), (idx + 1) * sr * CHUNK_SECONDS)
+                offset = start_sample / sr
+                chunk_label = f"{idx + 1}/{total_chunks}"
+                p_base = 20 + int(45 * idx / max(total_chunks, 1))
+                report(f"Распознавание речи: часть {chunk_label}", p_base)
+                logger.info(
+                    "Распознаю часть %s (%s-%s)",
+                    chunk_label,
+                    format_ts(offset),
+                    format_ts(end_sample / sr),
+                )
+                chunk_audio = audio[start_sample:end_sample]
+                try:
+                    part_segments, language = _transcribe_with_model(whisper_model, chunk_audio, config)
+                except Exception:
+                    # one retry on CPU model for this chunk
+                    if used_device != "cpu":
+                        logger.warning("Ошибка транскрибации части %s на %s, перехожу на CPU", chunk_label, used_device)
+                        del whisper_model
+                        gc.collect()
+                        try:
+                            whisper_model = _load_whisper_model(config, "cpu", "int8")
+                        except Exception:
+                            gc.collect()
+                            whisper_model = _load_whisper_model(config, "cpu", "float32")
+                        used_device = "cpu"
+                        part_segments, language = _transcribe_with_model(whisper_model, chunk_audio, config)
+                    else:
+                        raise
+                del chunk_audio
+                gc.collect()
+                for seg in part_segments:
+                    seg["start"] = float(seg.get("start", 0.0)) + offset
+                    seg["end"] = float(seg.get("end", 0.0)) + offset
+                    segments.append(seg)
+        finally:
+            if whisper_model is not None:
+                del whisper_model
+            gc.collect()
+
+        if not segments:
+            del audio
+            gc.collect()
+            raise RuntimeError("речь не распознана")
+        segments.sort(key=lambda s: (float(s.get("start", 0.0)), float(s.get("end", 0.0))))
+
         if config.get("diarization_enabled"):
             try:
-                report("Разделение спикеров", 55)
+                report("Разделение спикеров", 58)
                 logger.info("Разделяю спикеров")
                 turns = diarize(config, audio)
                 label_map = assign_speakers(segments, turns)
-                report("Сопоставление спикеров", 60)
+                report("Сопоставление спикеров", 64)
                 try:
                     speaker_names = identify_speakers_by_samples(config, audio, turns, label_map)
                     if speaker_names:
@@ -647,6 +732,7 @@ def process_meeting(
             except Exception as exc:
                 logger.warning("Диаризация не выполнена: %s", exc)
                 warnings.append(f"Диаризация не выполнена: {exc}")
+
         del audio
         gc.collect()
         report("Сохранение расшифровки", 70)
