@@ -394,17 +394,11 @@ def _queue_live(config: dict[str, Any]) -> None:
     meetings = db.list_meetings(
         config, statuses=["queued", "processing", "error", "duplicate"], limit=200
     )
-    done_with_errors = [
-        meeting
-        for meeting in db.list_meetings(config, statuses=["done"], limit=200)
-        if meeting.get("error")
-    ]
-    diarization_queue = [
-        meeting
-        for meeting in db.list_meetings(config, statuses=["done"], limit=200)
-        if int(meeting.get("needs_diarization") or 0) in (1, 2)
-    ]
-    if not meetings and not done_with_errors and not diarization_queue:
+    done_recent = db.list_meetings(config, statuses=["done"], limit=200)
+    done_with_errors = [m for m in done_recent if m.get("error")]
+    diarization_queue = [m for m in done_recent if int(m.get("needs_diarization") or 0) in (1, 2)]
+    resummary_queue = [m for m in done_recent if int(m.get("needs_resummary") or 0) in (1, 2)]
+    if not meetings and not done_with_errors and not diarization_queue and not resummary_queue:
         st.success("Очередь пуста, ошибок нет.")
         return
     for meeting in meetings:
@@ -453,6 +447,23 @@ def _queue_live(config: dict[str, Any]) -> None:
                     st.caption("Ожидает запуск диаризации воркером.")
                 err = meeting.get("error") or ""
                 if err.startswith("Диаризация не выполнена"):
+                    st.error(err)
+
+    if resummary_queue:
+        st.subheader("Пересборка конспектов")
+        for meeting in resummary_queue:
+            title = meeting.get("title") or meeting["file_name"]
+            current = str(meeting["id"]) == str(active_id)
+            rstate = "Выполняется" if int(meeting.get("needs_resummary") or 0) == 2 else "В очереди"
+            header = f"#{meeting['id']} · {title} · {rstate}"
+            if current and stage:
+                header += f" · {stage}"
+            with st.expander(header, expanded=current):
+                st.write(f"Файл: `{meeting['source_path']}`")
+                if current:
+                    st.progress(progress / 100.0 if progress else 0.0, text=f"{stage} — {progress}%")
+                err = meeting.get("error") or ""
+                if err.startswith("Конспект не пересобран"):
                     st.error(err)
 
     if done_with_errors:

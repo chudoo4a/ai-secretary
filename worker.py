@@ -288,8 +288,13 @@ def run_once() -> int:
         found = scanner.scan(config)
         db.kv_set(config, "last_scan", now_iso())
         logger.info("Новых файлов: %s", len(found))
-        processed = process_queue(config, heartbeat)
-        logger.info("Обработано задач: %s", processed)
+        total = 0
+        while True:
+            processed = process_queue(config, heartbeat)
+            total += processed
+            if processed == 0:
+                break
+        logger.info("Обработано задач: %s", total)
         return 0
     finally:
         heartbeat.state["text"] = "Остановлен"
