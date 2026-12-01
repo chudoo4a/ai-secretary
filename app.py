@@ -1306,34 +1306,46 @@ def render_reports(config: dict[str, Any]) -> None:
     if not reports:
         st.info("Сохранённых документов пока нет.")
         return
-    report_lookup = {
-        item["id"]: f"{item['created_at'][:16]} · {item['title']}" for item in reports
-    }
-    selected = st.selectbox(
-        "Документ",
-        list(report_lookup),
-        format_func=lambda report_id: report_lookup.get(report_id, ""),
-    )
-    report = db.get_report(config, selected)
-    if report is not None:
-        st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']}")
-        st.markdown(report["content"])
-        c1, c2, c3 = st.columns(3)
-        title = report.get("title") or f"report_{report['id']}"
-        docx_p = Path(report.get("path_docx") or "") if report.get("path_docx") else None
-        pdf_p = Path(report.get("path_pdf") or "") if report.get("path_pdf") else None
-        md_p = Path(report.get("path") or "") if report.get("path") else None
-        if docx_p and docx_p.exists():
-            docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
-        else:
-            docx_bytes = report_export.markdown_to_docx_bytes(report["content"], title); docx_name = f"report_{report['id']}.docx"
-        if pdf_p and pdf_p.exists():
-            pdf_bytes = pdf_p.read_bytes(); pdf_name = pdf_p.name
-        else:
-            pdf_bytes = report_export.markdown_to_pdf_bytes(report["content"], title); pdf_name = f"report_{report['id']}.pdf"
-        c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"saved_docx_{report['id']}")
-        c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_name, mime="application/pdf", key=f"saved_pdf_{report['id']}")
-        c3.download_button("Скачать Markdown", report["content"], file_name=(md_p.name if md_p else f"report_{report['id']}.md"), mime="text/markdown", key=f"saved_md_{report['id']}")
+    for item in reports:
+        rid = int(item["id"])
+        label = f"{item.get('created_at','')[:16]} · {item.get('title') or rid}"
+        row_l, row_r = st.columns([6, 1])
+        with row_r:
+            if st.button("Удалить", key=f"del_report_{rid}", use_container_width=True):
+                paths = db.delete_report(config, rid)
+                for k in ("path", "path_docx", "path_pdf"):
+                    p = (paths or {}).get(k)
+                    if p:
+                        try:
+                            Path(p).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                st.success(f"Отчёт {rid} удалён")
+                st.rerun()
+        with row_l:
+            with st.expander(label, expanded=False):
+                report = db.get_report(config, rid)
+                if report is None:
+                    st.warning("Отчёт не найден")
+                    continue
+                st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']}")
+                st.markdown(report["content"])
+                c1, c2, c3 = st.columns(3)
+                title = report.get("title") or f"report_{rid}"
+                docx_p = Path(report.get("path_docx") or "") if report.get("path_docx") else None
+                pdf_p = Path(report.get("path_pdf") or "") if report.get("path_pdf") else None
+                md_p = Path(report.get("path") or "") if report.get("path") else None
+                if docx_p and docx_p.exists():
+                    docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
+                else:
+                    docx_bytes = report_export.markdown_to_docx_bytes(report["content"], title); docx_name = f"report_{rid}.docx"
+                if pdf_p and pdf_p.exists():
+                    pdf_bytes = pdf_p.read_bytes(); pdf_name = pdf_p.name
+                else:
+                    pdf_bytes = report_export.markdown_to_pdf_bytes(report["content"], title); pdf_name = f"report_{rid}.pdf"
+                c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"saved_docx_{rid}")
+                c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_name, mime="application/pdf", key=f"saved_pdf_{rid}")
+                c3.download_button("Скачать Markdown", report["content"], file_name=(md_p.name if md_p else f"report_{rid}.md"), mime="text/markdown", key=f"saved_md_{rid}")
 
 
 def render_settings(config: dict[str, Any]) -> None:

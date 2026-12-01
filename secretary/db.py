@@ -1147,6 +1147,16 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
     return _row(row)
 
 
+def delete_report(config: dict[str, Any], report_id: int) -> dict[str, str | None] | None:
+    with connect(config) as conn:
+        row = conn.execute("SELECT path, path_docx, path_pdf FROM reports WHERE id=?", (report_id,)).fetchone()
+        if row is None:
+            return None
+        paths = {"path": row["path"], "path_docx": row["path_docx"], "path_pdf": row["path_pdf"]}
+        conn.execute("DELETE FROM reports WHERE id=?", (report_id,))
+    return paths
+
+
 def stats(config: dict[str, Any]) -> dict[str, int]:
     with connect(config) as conn:
         rows = conn.execute(
