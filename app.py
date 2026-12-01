@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from secretary import db, llm, pipeline
+from secretary import db, llm, pipeline, report_export
 from secretary.config import (
     ROOT,
     ConfigError,
@@ -1264,8 +1264,8 @@ def render_reports(config: dict[str, Any]) -> None:
                         ],
                         timeout=float(config.get("llm_timeout_seconds", 900)),
                     )
-                    status_box.write("5/5 · Добавление источников и сохранение Markdown")
-                    progress.progress(90, text="Сохранение документа")
+                    status_box.write("5/5 · Добавление источников и сохранение файлов")
+                    progress.progress(88, text="Сохранение документа")
                     sources = "\n".join(
                         f"{index}. {source_details(chunk)}"
                         for index, chunk in enumerate(chunks, start=1)
@@ -1276,27 +1276,26 @@ def render_reports(config: dict[str, Any]) -> None:
                         Path(config["reports_dir"]).expanduser()
                     )
                     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
-                    path = reports_dir / f"{stamp}_{slugify(title)}.md"
-                    atomic_write_text(path, content, 0o600)
+                    base = f"{stamp}_{slugify(title)}"
+                    md_path = reports_dir / f"{base}.md"
+                    docx_path = reports_dir / f"{base}.docx"
+                    pdf_path = reports_dir / f"{base}.pdf"
+                    atomic_write_text(md_path, content, 0o600)
+                    docx_bytes = report_export.markdown_to_docx_bytes(content, title)
+                    pdf_bytes = report_export.markdown_to_pdf_bytes(content, title)
+                    docx_path.write_bytes(docx_bytes); secure_chmod(docx_path, 0o600)
+                    pdf_path.write_bytes(pdf_bytes); secure_chmod(pdf_path, 0o600)
                     report_id = db.insert_report(
-                        config,
-                        title,
-                        kind,
-                        period,
-                        content,
-                        str(path),
+                        config, title, kind, period, content, str(md_path), str(docx_path), str(pdf_path)
                     )
                     progress.progress(100, text="Готово")
                     status_box.update(label=f"Документ готов (ID {report_id})", state="complete")
                     st.success(f"Документ сохранён, ID {report_id}")
                     st.markdown(content)
-                    st.download_button(
-                        "Скачать Markdown",
-                        content,
-                        file_name=path.name,
-                        mime="text/markdown",
-                        key=f"download_generated_{report_id}",
-                    )
+                    c1, c2, c3 = st.columns(3)
+                    c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_path.name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"dl_docx_{report_id}")
+                    c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_path.name, mime="application/pdf", key=f"dl_pdf_{report_id}")
+                    c3.download_button("Скачать Markdown", content, file_name=md_path.name, mime="text/markdown", key=f"dl_md_{report_id}")
             except Exception as exc:
                 progress.progress(100, text="Ошибка")
                 status_box.update(label="Ошибка формирования", state="error")
@@ -1319,13 +1318,22 @@ def render_reports(config: dict[str, Any]) -> None:
     if report is not None:
         st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']}")
         st.markdown(report["content"])
-        st.download_button(
-            "Скачать",
-            report["content"],
-            file_name=Path(report.get("path") or "report.md").name,
-            mime="text/markdown",
-            key=f"download_report_{report['id']}",
-        )
+        c1, c2, c3 = st.columns(3)
+        title = report.get("title") or f"report_{report['id']}"
+        docx_p = Path(report.get("path_docx") or "") if report.get("path_docx") else None
+        pdf_p = Path(report.get("path_pdf") or "") if report.get("path_pdf") else None
+        md_p = Path(report.get("path") or "") if report.get("path") else None
+        if docx_p and docx_p.exists():
+            docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
+        else:
+            docx_bytes = report_export.markdown_to_docx_bytes(report["content"], title); docx_name = f"report_{report['id']}.docx"
+        if pdf_p and pdf_p.exists():
+            pdf_bytes = pdf_p.read_bytes(); pdf_name = pdf_p.name
+        else:
+            pdf_bytes = report_export.markdown_to_pdf_bytes(report["content"], title); pdf_name = f"report_{report['id']}.pdf"
+        c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"saved_docx_{report['id']}")
+        c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_name, mime="application/pdf", key=f"saved_pdf_{report['id']}")
+        c3.download_button("Скачать Markdown", report["content"], file_name=(md_p.name if md_p else f"report_{report['id']}.md"), mime="text/markdown", key=f"saved_md_{report['id']}")
 
 
 def render_settings(config: dict[str, Any]) -> None:

@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS reports (
     period TEXT,
     content TEXT NOT NULL,
     path TEXT,
+    path_docx TEXT,
+    path_pdf TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -168,7 +170,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -201,6 +203,13 @@ MIGRATIONS: list[tuple[int, str]] = [
         7,
         """
         ALTER TABLE meetings ADD COLUMN needs_diarization INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+    (
+        8,
+        """
+        ALTER TABLE reports ADD COLUMN path_docx TEXT;
+        ALTER TABLE reports ADD COLUMN path_pdf TEXT;
         """,
     ),
 ]
@@ -1110,12 +1119,14 @@ def insert_report(
     period: str,
     content: str,
     path: str,
+    path_docx: str | None = None,
+    path_pdf: str | None = None,
 ) -> int:
     with connect(config) as conn:
         cursor = conn.execute(
-            "INSERT INTO reports(title, kind, period, content, path, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?)",
-            (title, kind, period, content, path, now_iso()),
+            "INSERT INTO reports(title, kind, period, content, path, path_docx, path_pdf, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, kind, period, content, path, path_docx, path_pdf, now_iso()),
         )
         return int(cursor.lastrowid)
 
@@ -1123,7 +1134,7 @@ def insert_report(
 def list_reports(config: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
     with connect(config) as conn:
         rows = conn.execute(
-            "SELECT id, title, kind, period, path, created_at FROM reports "
+            "SELECT id, title, kind, period, path, path_docx, path_pdf, created_at FROM reports "
             "ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
