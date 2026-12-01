@@ -800,6 +800,7 @@ def render_library(config: dict[str, Any]) -> None:
                     project=update["project"],
                     project_manual=bool(update["project_manual"]),
                     participants_manual=bool(update["participants_manual"]),
+                    expected_updated_at=meeting.get("updated_at"),
                 )
                 if ok:
                     st.success("Метаданные сохранены")

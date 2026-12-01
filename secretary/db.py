@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     project TEXT NOT NULL DEFAULT '',
     project_manual INTEGER NOT NULL DEFAULT 0,
     speaker_names TEXT NOT NULL DEFAULT '{}',
+    speaker_names_manual TEXT NOT NULL DEFAULT '{}',
     markdown_path TEXT,
     error TEXT,
     needs_resummary INTEGER NOT NULL DEFAULT 0,
@@ -170,7 +171,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -210,6 +211,13 @@ MIGRATIONS: list[tuple[int, str]] = [
         """
         ALTER TABLE reports ADD COLUMN path_docx TEXT;
         ALTER TABLE reports ADD COLUMN path_pdf TEXT;
+        """,
+    ),
+    (
+        9,
+        """
+        ALTER TABLE meetings ADD COLUMN speaker_names_manual TEXT NOT NULL DEFAULT '{}';
+        UPDATE meetings SET speaker_names_manual=COALESCE(NULLIF(speaker_names, ''), '{}') WHERE speaker_names IS NOT NULL AND speaker_names <> '' AND speaker_names <> '{}';
         """,
     ),
 ]
@@ -806,11 +814,28 @@ def get_segment_speakers(config: dict[str, Any], meeting_id: int) -> list[str]:
     return [row["speaker"] for row in rows]
 
 
+def merge_speaker_names(manual: dict[str, str] | None, auto: dict[str, str] | None) -> dict[str, str]:
+    out = {str(k): str(v).strip() for k, v in (auto or {}).items() if str(v).strip()}
+    for k, v in (manual or {}).items():
+        val = str(v).strip()
+        if val:
+            out[str(k)] = val
+    return out
+
+
 def update_speaker_names(config: dict[str, Any], meeting_id: int, speaker_names: dict[str, str]) -> None:
     with connect(config) as conn:
+        row = conn.execute("SELECT speaker_names_manual FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+        manual = {}
+        if row is not None:
+            try:
+                manual = json.loads(row["speaker_names_manual"] or "{}")
+            except Exception:
+                manual = {}
+        merged = merge_speaker_names(manual, speaker_names)
         conn.execute(
             "UPDATE meetings SET speaker_names=?, updated_at=? WHERE id=?",
-            (json.dumps(speaker_names, ensure_ascii=False), now_iso(), meeting_id),
+            (json.dumps(merged, ensure_ascii=False), now_iso(), meeting_id),
         )
 
 
@@ -824,14 +849,17 @@ def update_metadata(
     project: str | None = None,
     project_manual: bool | None = None,
     participants_manual: bool | None = None,
+    expected_updated_at: str | None = None,
 ) -> bool:
     with connect(config) as conn:
         row = conn.execute(
-            "SELECT project, project_manual, file_name, title, participants, participants_manual "
+            "SELECT project, project_manual, file_name, title, participants, participants_manual, speaker_names_manual, updated_at "
             "FROM meetings WHERE id=?",
             (meeting_id,),
         ).fetchone()
         if row is None:
+            return False
+        if expected_updated_at and str(row["updated_at"] or "") != str(expected_updated_at):
             return False
         if project is None:
             new_project = row["project"] or ""
@@ -850,10 +878,11 @@ def update_metadata(
             new_participants_manual = 1 if list(participants) != list(old_participants) else int(row["participants_manual"] or 0)
         else:
             new_participants_manual = 1 if participants_manual else 0
+        manual_map = {str(k): str(v).strip() for k, v in (speaker_names or {}).items() if str(v).strip()}
         cursor = conn.execute(
             "UPDATE meetings SET title=?, meeting_date=?, participants=?, participants_manual=?, "
-            "project=?, project_manual=?, speaker_names=?, updated_at=? "
-            "WHERE id=? AND status='done' AND needs_resummary=0 AND needs_diarization=0",
+            "project=?, project_manual=?, speaker_names=?, speaker_names_manual=?, updated_at=? "
+            "WHERE id=? AND status='done' AND needs_resummary=0 AND needs_diarization=0 AND updated_at=?",
             (
                 title,
                 meeting_date,
@@ -861,9 +890,11 @@ def update_metadata(
                 new_participants_manual,
                 new_project,
                 new_manual,
-                json.dumps(speaker_names, ensure_ascii=False),
+                json.dumps(manual_map, ensure_ascii=False),
+                json.dumps(manual_map, ensure_ascii=False),
                 now_iso(),
                 meeting_id,
+                row["updated_at"],
             ),
         )
         return cursor.rowcount > 0

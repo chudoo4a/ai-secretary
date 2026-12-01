@@ -932,22 +932,27 @@ def process_meeting(
         )
         # queued after finish_meeting below
         if speaker_names:
-            db.update_speaker_names(config, meeting_id, speaker_names)
-            segments = db.get_segments(config, meeting_id)
-            transcript = build_transcript_text(segments, speaker_names)
-            with db.connect(config) as conn:
-                conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (transcript, db.now_iso(), meeting_id))
-                for seg in segments:
-                    sp = seg.get("speaker") or ""
-                    display = speaker_names.get(sp, sp)
-                    conn.execute("UPDATE segments SET speaker=? WHERE id=? AND speaker=?", (display, seg["id"], sp))
-        _add_embeddings(config, chunks)
-        db.save_chunk_embeddings(config, meeting_id, chunks)
+            try:
+                manual = json.loads((db.get_meeting(config, meeting_id) or {}).get("speaker_names_manual") or "{}")
+            except Exception:
+                manual = {}
+            speaker_names = db.merge_speaker_names(manual, speaker_names)
+            for seg in segments:
+                sp = seg.get("speaker") or ""
+                seg["speaker"] = speaker_names.get(sp, sp)
+            transcript = build_transcript_text(segments, {})
+            chunks = build_chunks(segments, int(config.get("chunk_chars", 1400)))
+        try:
+            _add_embeddings(config, chunks)
+        except Exception:
+            logger.exception("Не удалось посчитать эмбеддинги встречи #%s", meeting_id)
+        db.replace_meeting_artifacts(config, meeting_id, segments, chunks, transcript, speaker_names=speaker_names)
+        segments = db.get_segments(config, meeting_id)
         summary_error = None
         try:
             report("Формирование конспекта", 85)
             logger.info("Формирую конспект моделью %s", config["llm_model"])
-            summary = summarize_segments(config, segments)
+            summary = summarize_segments(config, segments, {})
             db.save_summary(
                 config,
                 meeting_id,
@@ -1051,16 +1056,20 @@ def diarize_meeting(
         segs2 = [{"start": float(s["start_sec"]), "end": float(s["end_sec"]), "text": s["text"], "speaker": ""} for s in segments]
         label_map = assign_speakers(segs2, turns_all)
         report("Сопоставление спикеров", 75)
-        speaker_names: dict[str, str] = {}
+        auto_names: dict[str, str] = {}
         try:
-            speaker_names = identify_speakers_by_samples(config, audio, turns_all, label_map)
+            auto_names = identify_speakers_by_samples(config, audio, turns_all, label_map)
         except Exception as exc:
             logger.warning("Сопоставление спикеров не выполнено: %s", exc)
         try:
-            auto_register_unknown_speakers(config, audio, turns_all, label_map, speaker_names, current)
+            auto_register_unknown_speakers(config, audio, turns_all, label_map, auto_names, current)
         except Exception as exc:
             logger.warning("Автосоздание спикеров не выполнено: %s", exc)
-        # Apply mapping so transcript/chunks/segments carry resolved names.
+        try:
+            manual = json.loads(current.get("speaker_names_manual") or "{}")
+        except Exception:
+            manual = {}
+        speaker_names = db.merge_speaker_names(manual, auto_names)
         for s in segs2:
             sp = s.get("speaker") or ""
             s["speaker"] = speaker_names.get(sp, sp)
@@ -1069,7 +1078,6 @@ def diarize_meeting(
         gc.collect()
         _clear_torch_cuda_cache()
 
-        # persist via centralized DB helper
         transcript = build_transcript_text(segs2, {})
         chunks = build_chunks(segs2, int(config.get("chunk_chars", 1400)))
         try:
