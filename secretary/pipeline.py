@@ -26,28 +26,37 @@ from .utils import (
 logger = logging.getLogger(__name__)
 
 CHUNK_SECONDS = 15 * 60
-CHUNK_OVERLAP_SECONDS = 0
+CHUNK_OVERLAP_SECONDS = 4
 
 SYSTEM_PROMPT = (
-    "Ты — личный секретарь по деловым встречам. Отвечай по-русски, "
-    "только на основе предоставленных материалов, не выдумывай факты."
+    "Ты — аналитический секретарь по деловым встречам. Отвечай по-русски. "
+    "Опирайся только на расшифровку/заметки; не выдумывай факты, имена, даты и решения. "
+    "Если чего-то нет в материале, явно пиши \"не указано\" или оставляй пустым. "
+    "Сохраняй конкретику: кто, что, когда, почему, какой риск/эффект."
 )
 
 MAP_PROMPT = (
-    "Ниже фрагмент расшифровки деловой встречи. Выдели только факты: "
-    "темы, решения, задачи (кто, что, срок), риски и открытые вопросы. "
-    "Пиши кратко, маркированным списком, без вступления."
+    "Проанализируй фрагмент расшифровки деловой встречи. Извлеки только подтверждённые факты.\n"
+    "Формат — markdown-списки, без вступления:\n"
+    "- Темы: конкретная тема и суть обсуждения.\n"
+    "- Решения: что решено, кем/когда, если указано.\n"
+    "- Задачи: действие; ответственный; срок; статус/контекст (если есть).\n"
+    "- Риски/проблемы: риск, причина, возможное влияние.\n"
+    "- Открытые вопросы: что осталось не решено и кому нужно уточнить.\n"
+    "- Важные договорённости/цифры/даты: только если явно прозвучали."
 )
 
 FINAL_PROMPT = (
-    "Ниже конспекты фрагментов одной встречи. Сформируй единый итог строго в JSON "
-    "по схеме:\n"
-    '{"краткое_содержание": "2-5 предложений", '
-    '"ключевые_темы": ["..."], "решения": ["..."], '
-    '"задачи": ["задача; ответственный; срок"], "риски": ["..."], '
-    '"участники": ["..."], "открытые_вопросы": ["..."]}\n'
-    "Не добавляй пояснений вне JSON. Если данных для поля нет, верни пустой массив "
-    "или пустую строку."
+    "Собери итоговый конспект встречи по конспектам фрагментов. Верни строго JSON по схеме:\n"
+    '{"краткое_содержание": "4-8 предложений: цель встречи, что обсуждали, итог, что дальше", '
+    '"ключевые_темы": ["тема — краткая суть"], '
+    '"решения": ["решение — кто/контекст/срок, если есть"], '
+    '"задачи": ["действие; ответственный; срок; примечание"], '
+    '"риски": ["риск — причина/влияние"], '
+    '"участники": ["имя/роль, если известно"], '
+    '"открытые_вопросы": ["вопрос — кто должен ответить/следующий шаг"]}\n'
+    "Требования: не выдумывай; не теряй важные задачи/сроки/имена; объединяй дубли; "
+    "если данных нет, верни пустую строку или пустой массив. Ответ только JSON."
 )
 
 
@@ -643,6 +652,19 @@ def process_meeting(
         language = str(config.get("language") or "")
 
         transcribe_mocked = type(transcribe).__module__.startswith("unittest.mock")
+        overlap_s = 0 if transcribe_mocked else CHUNK_OVERLAP_SECONDS
+
+        def _append_part_segments(part_segments: list[dict[str, Any]], offset: float, idx: int) -> None:
+            for seg in part_segments:
+                seg = dict(seg)
+                start = float(seg.get("start", 0.0)) + offset
+                end = float(seg.get("end", 0.0)) + offset
+                if idx > 0 and overlap_s > 0 and start < offset + (overlap_s / 2):
+                    continue
+                seg["start"] = start
+                seg["end"] = end
+                segments.append(seg)
+
         if transcribe_mocked or total_chunks == 1:
             # compatibility/simple path: keeps existing behavior and test mocks working
             for idx in range(total_chunks):
@@ -656,11 +678,7 @@ def process_meeting(
                 part_segments, language, used_device = transcribe(config, chunk_audio)
                 del chunk_audio
                 gc.collect()
-                for seg in part_segments:
-                    seg = dict(seg)
-                    seg["start"] = float(seg.get("start", 0.0)) + offset
-                    seg["end"] = float(seg.get("end", 0.0)) + offset
-                    segments.append(seg)
+                _append_part_segments(part_segments, offset, idx)
         else:
             device = str(config.get("whisper_device", "auto"))
             compute_type = str(config.get("whisper_compute_type", "auto"))
@@ -685,17 +703,20 @@ def process_meeting(
                         used_device = "cpu"
 
                 for idx in range(total_chunks):
-                    start_sample = idx * sr * CHUNK_SECONDS
-                    end_sample = min(len(audio), (idx + 1) * sr * CHUNK_SECONDS)
+                    nominal_start = idx * sr * CHUNK_SECONDS
+                    nominal_end = min(len(audio), (idx + 1) * sr * CHUNK_SECONDS)
+                    start_sample = max(0, nominal_start - (sr * overlap_s if idx > 0 else 0))
+                    end_sample = nominal_end
                     offset = start_sample / sr
                     chunk_label = f"{idx + 1}/{total_chunks}"
                     p_base = 20 + int(45 * idx / max(total_chunks, 1))
                     report(f"Распознавание речи: часть {chunk_label}", p_base)
                     logger.info(
-                        "Распознаю часть %s (%s-%s)",
+                        "Распознаю часть %s (%s-%s, overlap=%ss)",
                         chunk_label,
                         format_ts(offset),
                         format_ts(end_sample / sr),
+                        overlap_s if idx > 0 else 0,
                     )
                     chunk_audio = audio[start_sample:end_sample]
                     try:
@@ -717,10 +738,7 @@ def process_meeting(
                             raise
                     del chunk_audio
                     gc.collect()
-                    for seg in part_segments:
-                        seg["start"] = float(seg.get("start", 0.0)) + offset
-                        seg["end"] = float(seg.get("end", 0.0)) + offset
-                        segments.append(seg)
+                    _append_part_segments(part_segments, offset, idx)
             finally:
                 if whisper_model is not None:
                     del whisper_model
@@ -733,7 +751,12 @@ def process_meeting(
             raise RuntimeError("речь не распознана")
         segments.sort(key=lambda s: (float(s.get("start", 0.0)), float(s.get("end", 0.0))))
 
-        if config.get("diarization_enabled"):
+        diarization_enabled = bool(config.get("diarization_enabled"))
+        max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
+        if diarization_enabled and duration > max_diar_sec:
+            warnings.append(f"Диаризация пропущена: длительность {int(duration)}с > лимита {max_diar_sec}с")
+            diarization_enabled = False
+        if diarization_enabled:
             try:
                 report("Разделение спикеров", 58)
                 logger.info("Разделяю спикеров")

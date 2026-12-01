@@ -46,6 +46,7 @@ DEFAULTS: dict[str, Any] = {
     "worker_poll_seconds": 10,
     "file_stability_seconds": 20,
     "process_timeout_seconds": 7200,
+    "diarization_max_seconds": 1800,
     "project_rules": [],
     "extensions": [
         ".mp4",
@@ -179,6 +180,9 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     )
     result["process_timeout_seconds"] = _as_int(
         result.get("process_timeout_seconds"), "process_timeout_seconds", 60, 86400
+    )
+    result["diarization_max_seconds"] = _as_int(
+        result.get("diarization_max_seconds"), "diarization_max_seconds", 60, 86400
     )
 
     extensions = result.get("extensions")

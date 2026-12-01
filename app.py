@@ -1374,6 +1374,14 @@ def render_settings(config: dict[str, Any]) -> None:
             value=clamped_int(config.get("process_timeout_seconds"), 60, 86400, 7200),
             help="Защита от зависаний: если обработка одной встречи превышает таймаут, воркер помечает её ошибкой и переходит к следующей.",
         )
+        diarization_max_seconds = st.number_input(
+            "Макс. длительность для диаризации, секунд",
+            min_value=60,
+            max_value=86400,
+            step=60,
+            value=clamped_int(config.get("diarization_max_seconds"), 60, 86400, 1800),
+            help="Для длинных записей диаризация часто тяжёлая/OOM. Если длительность больше лимита — диаризация пропускается, транскрипт и конспект сохраняются.",
+        )
         st.subheader("Доступ")
         password_set = bool(config.get("ui_password"))
         ui_password = st.text_input(
@@ -1428,6 +1436,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "worker_poll_seconds": int(poll_seconds),
                     "file_stability_seconds": int(stability_seconds),
                     "process_timeout_seconds": int(process_timeout_seconds),
+                    "diarization_max_seconds": int(diarization_max_seconds),
                 }
                 if disable_password:
                     updates["ui_password"] = ""
