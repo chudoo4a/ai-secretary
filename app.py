@@ -555,174 +555,178 @@ def render_library(config: dict[str, Any]) -> None:
         st.session_state["library_selected_id"] = int(meetings[0]["id"])
     selected_id = int(st.session_state["library_selected_id"])
 
-    st.sidebar.subheader("Дерево встреч")
-    for project_key in ordered_keys:
-        items = grouped[project_key]
-        project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
-        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
-            months: dict[str, list[dict[str, Any]]] = {}
-            for m in items:
-                month = (m.get("meeting_date") or "без даты")[:7]
-                months.setdefault(month, []).append(m)
-            for month in sorted(months.keys(), reverse=True):
-                month_items = months[month]
-                month_expanded = any(int(x["id"]) == selected_id for x in month_items)
-                with st.sidebar.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
-                    for m in month_items:
-                        mid = int(m["id"])
-                        title = m.get("title") or m["file_name"]
-                        prefix = "▶ " if mid == selected_id else "• "
-                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
-                            st.session_state["library_selected_id"] = mid
-                            st.rerun()
-    meeting = db.get_meeting(config, selected_id)
-    if meeting is None:
-        st.error("Встреча не найдена")
-        return
-    segments = db.get_segments(config, selected_id)
-    mapping = read_json(meeting.get("speaker_names"), {})
-    st.subheader(meeting.get("title") or meeting["file_name"])
-    st.caption(
-        f"Дата: {meeting.get('meeting_date') or '—'} · "
-        f"Длительность: {format_ts(meeting.get('duration_sec'))} · "
-        f"Статус: {status_label(meeting['status'])} · "
-        f"Файл: {meeting['file_name']}"
-    )
-    if meeting.get("error"):
-        st.warning(meeting["error"])
-    tabs = st.tabs(["Конспект", "Расшифровка", "Метаданные", "Файл"])
-    with tabs[0]:
-        if meeting.get("summary"):
-            st.markdown(meeting["summary"])
-        else:
-            st.info("Конспект ещё не сформирован.")
-        content = markdown_content(meeting)
-        if content:
-            st.download_button(
-                "Скачать Markdown",
-                content,
-                file_name=f"meeting_{meeting['id']}.md",
-                mime="text/markdown",
-                key=f"download_summary_{meeting['id']}",
-            )
-    with tabs[1]:
-        if segments:
-            plain = transcript_plain(segments, mapping)
-            st.text_area(
-                "Расшифровка",
-                value=plain,
-                height=600,
-                disabled=True,
-                key=f"transcript_{meeting['id']}",
-            )
-            st.download_button(
-                "Скачать расшифровку",
-                plain,
-                file_name=f"transcript_{meeting['id']}.txt",
-                mime="text/plain",
-                key=f"download_transcript_{meeting['id']}",
-            )
-        else:
-            st.info("Расшифровки пока нет.")
-    with tabs[2]:
-        with st.form(f"metadata_{meeting['id']}"):
-            title = st.text_input(
-                "Название", value=meeting.get("title") or meeting["file_name"]
-            )
-            parsed_date = parse_date(meeting.get("meeting_date")) or date.today()
-            meeting_date = st.date_input("Дата встречи", value=parsed_date)
-            participants = read_json(meeting.get("participants"), [])
-            participants_text = st.text_input(
-                "Участники через запятую", value=", ".join(str(item) for item in participants)
-            )
-            project = st.text_input(
-                "Проект (ветка)",
-                value=meeting.get("project") or "",
-                help="Название проекта/ветки. Пусто — без проекта; при снятом ручном режиме применяются правила.",
-            )
-            project_manual = st.checkbox(
-                "Закрепить проект вручную",
-                value=bool(meeting.get("project_manual")),
-                help="Если включено, авто-правила не меняют проект этой встречи.",
-            )
-            speakers = db.get_segment_speakers(config, meeting["id"])
-            names: dict[str, str] = {}
-            if speakers:
-                st.caption("Имена спикеров")
-                for speaker in speakers:
-                    names[speaker] = st.text_input(
-                        speaker,
-                        value=mapping.get(speaker, ""),
-                        key=f"speaker_{meeting['id']}_{speaker}",
-                    )
-            else:
-                st.caption(
-                    "Спикеры не разделены. Включите диаризацию в настройках, "
-                    "чтобы подписывать реплики."
-                )
-            editable = meeting["status"] == "done" and not meeting.get("needs_resummary")
-            saved = st.form_submit_button("Сохранить", disabled=not editable)
-            if not editable:
-                st.caption("Метаданные доступны только для завершённых встреч без ожидающих задач.")
-            if saved:
-                participant_list = [
-                    item.strip() for item in participants_text.split(",") if item.strip()
-                ]
-                clean_names = {key: value.strip() for key, value in names.items() if value.strip()}
-                if db.update_metadata(
-                    config,
-                    meeting["id"],
-                    title.strip() or meeting["file_name"],
-                    meeting_date.isoformat(),
-                    participant_list,
-                    clean_names,
-                    project,
-                    project_manual,
-                ):
-                    pipeline.write_markdown(config, meeting["id"])
-                    st.success("Метаданные сохранены")
-                else:
-                    st.error("Метаданные изменились в другой задаче. Обновите страницу.")
-                st.rerun()
-        if not speakers:
-            st.caption(
-                "Для автоматического разделения спикеров нужен HF-токен и пакет pyannote.audio."
-            )
-    with tabs[3]:
-        left, right = st.columns(2)
-        left.write(f"Исходный файл: `{meeting['source_path']}`")
-        left.write(f"Размер: {human_size(meeting.get('file_size'))}")
-        left.write(f"Хеш: `{meeting.get('file_hash') or '—'}`")
-        right.write(f"Markdown: `{meeting.get('markdown_path') or '—'}`")
-        right.write(f"Создано: {meeting.get('created_at')}")
-        right.write(f"Завершено: {meeting.get('finished_at') or '—'}")
-        pending = bool(meeting.get("needs_resummary"))
-        if pending:
-            st.caption("Для этой встречи уже запланирована пересборка конспекта.")
-        if meeting["status"] == "done" and st.button(
-            "Пересобрать конспект",
-            disabled=pending,
-            key=f"resummary_{meeting['id']}",
-        ):
-            if db.set_needs_resummary(config, meeting["id"]):
-                st.success("Задача на пересборку конспекта добавлена")
-                st.rerun()
-            else:
-                st.info("Пересборка уже запланирована")
-        confirm = st.checkbox(
-            "Подтверждаю повторную расшифровку файла",
-            key=f"confirm_retry_{meeting['id']}",
+    left, right = st.columns([1, 2], gap="large")
+    with left:
+        st.subheader("Проекты")
+        for project_key in ordered_keys:
+            items = grouped[project_key]
+            project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
+            with st.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
+                months: dict[str, list[dict[str, Any]]] = {}
+                for m in items:
+                    month = (m.get("meeting_date") or "без даты")[:7]
+                    months.setdefault(month, []).append(m)
+                for month in sorted(months.keys(), reverse=True):
+                    month_items = months[month]
+                    month_expanded = any(int(x["id"]) == selected_id for x in month_items)
+                    with st.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
+                        for m in month_items:
+                            mid = int(m["id"])
+                            title = m.get("title") or m["file_name"]
+                            prefix = "▶ " if mid == selected_id else "• "
+                            if st.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                                st.session_state["library_selected_id"] = mid
+                                st.rerun()
+
+    with right:
+        meeting = db.get_meeting(config, selected_id)
+        if meeting is None:
+            st.error("Встреча не найдена")
+            return
+        segments = db.get_segments(config, selected_id)
+        mapping = read_json(meeting.get("speaker_names"), {})
+        st.subheader(meeting.get("title") or meeting["file_name"])
+        st.caption(
+            f"Дата: {meeting.get('meeting_date') or '—'} · "
+            f"Длительность: {format_ts(meeting.get('duration_sec'))} · "
+            f"Статус: {status_label(meeting['status'])} · "
+            f"Файл: {meeting['file_name']}"
         )
-        if st.button(
-            "Обработать заново",
-            disabled=not confirm or pending,
-            key=f"retry_full_{meeting['id']}",
-        ):
-            if db.set_retry(config, meeting["id"]):
-                st.success("Встреча возвращена в очередь")
-                st.rerun()
+        if meeting.get("error"):
+            st.warning(meeting["error"])
+        tabs = st.tabs(["Конспект", "Расшифровка", "Метаданные", "Файл"])
+        with tabs[0]:
+            if meeting.get("summary"):
+                st.markdown(meeting["summary"])
             else:
-                st.error("Эту встречу сейчас нельзя вернуть в очередь")
+                st.info("Конспект ещё не сформирован.")
+            content = markdown_content(meeting)
+            if content:
+                st.download_button(
+                    "Скачать Markdown",
+                    content,
+                    file_name=f"meeting_{meeting['id']}.md",
+                    mime="text/markdown",
+                    key=f"download_summary_{meeting['id']}",
+                )
+        with tabs[1]:
+            if segments:
+                plain = transcript_plain(segments, mapping)
+                st.text_area(
+                    "Расшифровка",
+                    value=plain,
+                    height=600,
+                    disabled=True,
+                    key=f"transcript_{meeting['id']}",
+                )
+                st.download_button(
+                    "Скачать расшифровку",
+                    plain,
+                    file_name=f"transcript_{meeting['id']}.txt",
+                    mime="text/plain",
+                    key=f"download_transcript_{meeting['id']}",
+                )
+            else:
+                st.info("Расшифровки пока нет.")
+        with tabs[2]:
+            with st.form(f"metadata_{meeting['id']}"):
+                title = st.text_input(
+                    "Название", value=meeting.get("title") or meeting["file_name"]
+                )
+                parsed_date = parse_date(meeting.get("meeting_date")) or date.today()
+                meeting_date = st.date_input("Дата встречи", value=parsed_date)
+                participants = read_json(meeting.get("participants"), [])
+                participants_text = st.text_input(
+                    "Участники через запятую", value=", ".join(str(item) for item in participants)
+                )
+                project = st.text_input(
+                    "Проект (ветка)",
+                    value=meeting.get("project") or "",
+                    help="Название проекта/ветки. Пусто — без проекта; при снятом ручном режиме применяются правила.",
+                )
+                project_manual = st.checkbox(
+                    "Закрепить проект вручную",
+                    value=bool(meeting.get("project_manual")),
+                    help="Если включено, авто-правила не меняют проект этой встречи.",
+                )
+                speakers = db.get_segment_speakers(config, meeting["id"])
+                names: dict[str, str] = {}
+                if speakers:
+                    st.caption("Имена спикеров")
+                    for speaker in speakers:
+                        names[speaker] = st.text_input(
+                            speaker,
+                            value=mapping.get(speaker, ""),
+                            key=f"speaker_{meeting['id']}_{speaker}",
+                        )
+                else:
+                    st.caption(
+                        "Спикеры не разделены. Включите диаризацию в настройках, "
+                        "чтобы подписывать реплики."
+                    )
+                editable = meeting["status"] == "done" and not meeting.get("needs_resummary")
+                saved = st.form_submit_button("Сохранить", disabled=not editable)
+                if not editable:
+                    st.caption("Метаданные доступны только для завершённых встреч без ожидающих задач.")
+                if saved:
+                    participant_list = [
+                        item.strip() for item in participants_text.split(",") if item.strip()
+                    ]
+                    clean_names = {key: value.strip() for key, value in names.items() if value.strip()}
+                    if db.update_metadata(
+                        config,
+                        meeting["id"],
+                        title.strip() or meeting["file_name"],
+                        meeting_date.isoformat(),
+                        participant_list,
+                        clean_names,
+                        project,
+                        project_manual,
+                    ):
+                        pipeline.write_markdown(config, meeting["id"])
+                        st.success("Метаданные сохранены")
+                    else:
+                        st.error("Метаданные изменились в другой задаче. Обновите страницу.")
+                    st.rerun()
+            if not speakers:
+                st.caption(
+                    "Для автоматического разделения спикеров нужен HF-токен и пакет pyannote.audio."
+                )
+        with tabs[3]:
+            c1, c2 = st.columns(2)
+            c1.write(f"Исходный файл: `{meeting['source_path']}`")
+            c1.write(f"Размер: {human_size(meeting.get('file_size'))}")
+            c1.write(f"Хеш: `{meeting.get('file_hash') or '—'}`")
+            c2.write(f"Markdown: `{meeting.get('markdown_path') or '—'}`")
+            c2.write(f"Создано: {meeting.get('created_at')}")
+            c2.write(f"Завершено: {meeting.get('finished_at') or '—'}`")
+            pending = bool(meeting.get("needs_resummary"))
+            if pending:
+                st.caption("Для этой встречи уже запланирована пересборка конспекта.")
+            if meeting["status"] == "done" and st.button(
+                "Пересобрать конспект",
+                disabled=pending,
+                key=f"resummary_{meeting['id']}",
+            ):
+                if db.set_needs_resummary(config, meeting["id"]):
+                    st.success("Задача на пересборку конспекта добавлена")
+                    st.rerun()
+                else:
+                    st.info("Пересборка уже запланирована")
+            confirm = st.checkbox(
+                "Подтверждаю повторную расшифровку файла",
+                key=f"confirm_retry_{meeting['id']}",
+            )
+            if st.button(
+                "Обработать заново",
+                disabled=not confirm or pending,
+                key=f"retry_full_{meeting['id']}",
+            ):
+                if db.set_retry(config, meeting["id"]):
+                    st.success("Встреча возвращена в очередь")
+                    st.rerun()
+                else:
+                    st.error("Эту встречу сейчас нельзя вернуть в очередь")
 
 
 def semantic_chunks(
