@@ -1218,7 +1218,16 @@ def render_reports(config: dict[str, Any]) -> None:
         if date_from > date_to:
             st.error("Дата начала позже даты окончания")
         else:
-            with st.spinner("Собираю материалы и формирую документ"):
+            status_box = st.status("Формирование документа…", expanded=True)
+            progress = st.progress(0, text="Подготовка")
+            try:
+                status_box.write("1/5 · Подготовка запроса и параметров периода")
+                progress.progress(10, text="Подготовка запроса")
+                instruction = REPORT_INSTRUCTIONS[kind]
+                topic_text = topic.strip() or "все материалы за период"
+                period = f"{date_from.isoformat()} — {date_to.isoformat()}"
+                status_box.write(f"2/5 · Поиск релевантных фрагментов за {period}")
+                progress.progress(30, text="Поиск фрагментов в библиотеке")
                 chunks = search_context(
                     config,
                     topic.strip(),
@@ -1226,63 +1235,72 @@ def render_reports(config: dict[str, Any]) -> None:
                     date_from.isoformat(),
                     date_to.isoformat(),
                 )
+                status_box.write(f"Найдено фрагментов: {len(chunks)}")
                 if not chunks:
+                    progress.progress(100, text="Материалы не найдены")
+                    status_box.update(label="Материалы не найдены", state="error")
                     st.error("Не нашлось материалов за выбранный период.")
                 else:
-                    instruction = REPORT_INSTRUCTIONS[kind]
+                    status_box.write("3/5 · Сборка контекста и промпта для модели")
+                    progress.progress(55, text="Подготовка контекста")
                     prompt = (
                         f"{instruction}\n"
-                        f"Тема: {topic.strip() or 'все материалы за период'}.\n"
+                        f"Тема: {topic_text}.\n"
                         "Опирайся только на фрагменты, не выдумывай. "
                         "Ссылайся на источники по ходу текста в формате [1], [2]. "
                         "Не добавляй отдельный раздел источников. Пиши по-русски, в Markdown."
                     )
-                    try:
-                        content = llm.ollama_chat(
-                            config,
-                            [
-                                {"role": "system", "content": pipeline.SYSTEM_PROMPT},
-                                {
-                                    "role": "user",
-                                    "content": f"{prompt}\n\nМатериалы:\n"
-                                    f"{context_block(chunks, int(config.get('llm_num_ctx', 16384)) * 2)}",
-                                },
-                            ],
-                            timeout=float(config.get("llm_timeout_seconds", 900)),
-                        )
-                    except Exception as exc:
-                        st.error(f"Не удалось сформировать документ: {exc}")
-                        content = ""
-                    if content:
-                        sources = "\n".join(
-                            f"{index}. {source_details(chunk)}"
-                            for index, chunk in enumerate(chunks, start=1)
-                        )
-                        content = content.rstrip() + f"\n\n## Источники\n{sources}\n"
-                        title = f"{kind}: {topic.strip() or 'за период'}"
-                        reports_dir = ensure_private_dir(
-                            Path(config["reports_dir"]).expanduser()
-                        )
-                        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
-                        path = reports_dir / f"{stamp}_{slugify(title)}.md"
-                        atomic_write_text(path, content, 0o600)
-                        report_id = db.insert_report(
-                            config,
-                            title,
-                            kind,
-                            f"{date_from.isoformat()} — {date_to.isoformat()}",
-                            content,
-                            str(path),
-                        )
-                        st.success(f"Документ сохранён, ID {report_id}")
-                        st.markdown(content)
-                        st.download_button(
-                            "Скачать Markdown",
-                            content,
-                            file_name=path.name,
-                            mime="text/markdown",
-                            key=f"download_generated_{report_id}",
-                        )
+                    ctx = context_block(chunks, int(config.get("llm_num_ctx", 16384)) * 2)
+                    status_box.write(f"4/5 · Генерация документа моделью `{config.get('llm_model')}`")
+                    progress.progress(75, text="Генерация документа LLM")
+                    content = llm.ollama_chat(
+                        config,
+                        [
+                            {"role": "system", "content": pipeline.SYSTEM_PROMPT},
+                            {
+                                "role": "user",
+                                "content": f"{prompt}\n\nМатериалы:\n{ctx}",
+                            },
+                        ],
+                        timeout=float(config.get("llm_timeout_seconds", 900)),
+                    )
+                    status_box.write("5/5 · Добавление источников и сохранение Markdown")
+                    progress.progress(90, text="Сохранение документа")
+                    sources = "\n".join(
+                        f"{index}. {source_details(chunk)}"
+                        for index, chunk in enumerate(chunks, start=1)
+                    )
+                    content = content.rstrip() + f"\n\n## Источники\n{sources}\n"
+                    title = f"{kind}: {topic_text}"
+                    reports_dir = ensure_private_dir(
+                        Path(config["reports_dir"]).expanduser()
+                    )
+                    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+                    path = reports_dir / f"{stamp}_{slugify(title)}.md"
+                    atomic_write_text(path, content, 0o600)
+                    report_id = db.insert_report(
+                        config,
+                        title,
+                        kind,
+                        period,
+                        content,
+                        str(path),
+                    )
+                    progress.progress(100, text="Готово")
+                    status_box.update(label=f"Документ готов (ID {report_id})", state="complete")
+                    st.success(f"Документ сохранён, ID {report_id}")
+                    st.markdown(content)
+                    st.download_button(
+                        "Скачать Markdown",
+                        content,
+                        file_name=path.name,
+                        mime="text/markdown",
+                        key=f"download_generated_{report_id}",
+                    )
+            except Exception as exc:
+                progress.progress(100, text="Ошибка")
+                status_box.update(label="Ошибка формирования", state="error")
+                st.error(f"Не удалось сформировать документ: {exc}")
     st.divider()
     st.subheader("Сохранённые документы")
     reports = db.list_reports(config, limit=50)
