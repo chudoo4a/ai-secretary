@@ -159,8 +159,8 @@ class PipelineLlmTests(unittest.TestCase):
     def test_auto_register_unknown_speakers(self) -> None:
         from secretary import db
         db.init_db(self.config)
-        audio = np.zeros(16000 * 5, dtype=np.float32)
-        turns = [(0.0, 2.0, "A"), (2.1, 4.0, "A")]
+        audio = np.zeros(16000 * 10, dtype=np.float32)
+        turns = [(0.0, 3.0, "A"), (3.2, 6.2, "A"), (6.4, 9.0, "A")]
         label_map = {"A": "Спикер 1"}
         meeting = {"id": 7, "meeting_date": "2026-12-01", "project": "SSO", "title": "Тест"}
         created = pipeline.auto_register_unknown_speakers(self.config, audio, turns, label_map, {}, meeting)

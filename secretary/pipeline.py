@@ -276,9 +276,13 @@ def identify_speakers_by_samples(
                 "pyannote/wespeaker-voxceleb-resnet34-LM",
                 use_auth_token=config.get("hf_token") or None,
             )
+        # Use CPU for post-processing to avoid GPU spikes/hangs.
         inference = Inference(model, window="whole")
-        if torch.cuda.is_available():
-            inference.to(torch.device("cuda"))
+        try:
+            inference.to(torch.device("cpu"))
+        except Exception:
+            if torch.cuda.is_available():
+                inference.to(torch.device("cuda"))
 
         profile_embs: dict[str, list[Any]] = {}
         for full_name, path in sample_rows:
@@ -293,35 +297,65 @@ def identify_speakers_by_samples(
             return {}
 
         sr = 16000
+        min_turn_sec = 1.5
+        min_total_sec = 4.0
+        min_score = 0.62
+        min_margin = 0.07
         label_embs: dict[str, list[Any]] = {}
+        label_total: dict[str, float] = {}
         for start, end, label in turns:
+            dur = float(end) - float(start)
+            if dur < min_turn_sec:
+                continue
             s = max(0, int(float(start) * sr))
             e = min(len(audio), int(float(end) * sr))
-            if e - s < sr * 0.5:
+            if e - s < int(sr * min_turn_sec):
                 continue
             seg_audio = np.asarray(audio[s:e], dtype=np.float32)
             try:
                 emb = inference({"waveform": torch.from_numpy(seg_audio).unsqueeze(0), "sample_rate": sr})
                 emb = np.asarray(emb).reshape(-1)
                 label_embs.setdefault(label, []).append(emb)
+                label_total[label] = label_total.get(label, 0.0) + dur
             except Exception as exc:
                 logger.warning("Не удалось извлечь эмбеддинг спикера %s: %s", label, exc)
-        label_avg = {k: np.mean(v, axis=0) for k, v in label_embs.items() if v}
+        label_avg = {
+            k: np.mean(v, axis=0)
+            for k, v in label_embs.items()
+            if v and label_total.get(k, 0.0) >= min_total_sec
+        }
 
-        result: dict[str, str] = {}
-        used_profiles: set[str] = set()
-        # greedy best match, threshold conservative
-        candidates: list[tuple[float, str, str]] = []
+        # best score per (display,label)->profile, keep only confident matches
+        best_by_display: dict[str, tuple[float, float, str]] = {}
         for label, emb in label_avg.items():
             display = label_to_display.get(label, "")
             if not display:
                 continue
-            for full_name, pemb in profile_avg.items():
-                candidates.append((_cosine(emb, pemb), display, full_name))
+            scores = sorted(
+                ((_cosine(emb, pemb), full_name) for full_name, pemb in profile_avg.items()),
+                reverse=True,
+            )
+            if not scores:
+                continue
+            best_score, best_name = scores[0]
+            second_score = scores[1][0] if len(scores) > 1 else -1.0
+            if best_score < min_score or (best_score - second_score) < min_margin:
+                logger.info(
+                    "Спикер %s не сопоставлен: best=%.3f second=%.3f total=%.1fs",
+                    display, best_score, second_score, label_total.get(label, 0.0),
+                )
+                continue
+            prev = best_by_display.get(display)
+            if prev is None or best_score > prev[0]:
+                best_by_display[display] = (best_score, second_score, best_name)
+
+        candidates: list[tuple[float, str, str]] = [
+            (score, display, full_name) for display, (score, _, full_name) in best_by_display.items()
+        ]
         candidates.sort(reverse=True)
+        result: dict[str, str] = {}
+        used_profiles: set[str] = set()
         for score, display, full_name in candidates:
-            if score < 0.25:
-                break
             if display in result or full_name in used_profiles:
                 continue
             result[display] = full_name
@@ -399,7 +433,10 @@ def auto_register_unknown_speakers(
     matched_names: dict[str, str],
     meeting: dict[str, Any],
 ) -> int:
+    """Create auto-speaker only when there is enough clean speech and no strong profile match."""
     import numpy as np
+    import torch
+    from pyannote.audio import Inference, Model
 
     sr = 16000
     created = 0
@@ -408,11 +445,49 @@ def auto_register_unknown_speakers(
     title = str(meeting.get("title") or meeting.get("file_name") or "встреча").strip()
     samples_dir = db.speaker_samples_dir(config)
 
+    # Build profile embeddings once to avoid false "unknown" auto-speakers.
+    profiles = db.list_speakers(config)
+    sample_rows: list[tuple[str, str]] = []
+    for p in profiles:
+        for s in db.list_speaker_samples(config, int(p["id"])):
+            path = str(s.get("file_path") or "")
+            if path and Path(path).exists():
+                sample_rows.append((str(p["full_name"]), path))
+    profile_avg: dict[str, Any] = {}
+    inference = None
+    if sample_rows:
+        previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
+        os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+        try:
+            try:
+                model = Model.from_pretrained("pyannote/wespeaker-voxceleb-resnet34-LM", token=config.get("hf_token") or None)
+            except TypeError:
+                model = Model.from_pretrained("pyannote/wespeaker-voxceleb-resnet34-LM", use_auth_token=config.get("hf_token") or None)
+            inference = Inference(model, window="whole")
+            try:
+                inference.to(torch.device("cpu"))
+            except Exception:
+                pass
+            profile_embs: dict[str, list[Any]] = {}
+            for full_name, path in sample_rows:
+                try:
+                    emb = np.asarray(inference(path)).reshape(-1)
+                    profile_embs.setdefault(full_name, []).append(emb)
+                except Exception:
+                    pass
+            profile_avg = {k: np.mean(v, axis=0) for k, v in profile_embs.items() if v}
+        finally:
+            if previous is None:
+                os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+            else:
+                os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
+
     for label, display in label_to_display.items():
         if display in matched_names:
             continue
-        label_turns = [(s, e) for s, e, l in turns if l == label and (float(e) - float(s)) >= 1.0]
-        if not label_turns:
+        label_turns = [(s, e) for s, e, l in turns if l == label and (float(e) - float(s)) >= 1.5]
+        total_turn_sec = sum(max(0.0, float(e) - float(s)) for s, e, l in turns if l == label)
+        if len(label_turns) < 2 or total_turn_sec < 6.0:
             continue
         label_turns.sort(key=lambda t: t[1] - t[0], reverse=True)
         # take up to 3 longest turns, max ~20s total
@@ -422,16 +497,28 @@ def auto_register_unknown_speakers(
             seg_dur = min(float(e) - float(s), 12.0)
             ss = max(0, int(float(s) * sr))
             ee = min(len(audio), int((float(s) + seg_dur) * sr))
-            if ee - ss < sr:
+            if ee - ss < int(sr * 1.5):
                 continue
             picked.append(np.asarray(audio[ss:ee], dtype=np.float32))
             total += (ee - ss) / sr
             if len(picked) >= 3 or total >= 20.0:
                 break
-        if not picked:
+        if not picked or total < 4.0:
             continue
         sample_audio = np.concatenate(picked)
         duration_sec = float(len(sample_audio)) / sr
+
+        # Skip auto-creation when it resembles a known profile but didn't pass strict match.
+        if profile_avg and inference is not None:
+            try:
+                emb = np.asarray(inference({"waveform": torch.from_numpy(sample_audio).unsqueeze(0), "sample_rate": sr})).reshape(-1)
+                best_score, best_name = max(((_cosine(emb, pemb), name) for name, pemb in profile_avg.items()), default=(-1.0, ""))
+                if best_score >= 0.55:
+                    logger.info("Пропускаю авто-спикера %s: похож на %s (%.3f)", display, best_name, best_score)
+                    continue
+            except Exception:
+                pass
+
         full_name = f"Новый спикер {display} ({meeting_date})"
         speaker_id = db.create_speaker(
             config,
@@ -449,6 +536,9 @@ def auto_register_unknown_speakers(
         db.add_speaker_sample(config, speaker_id, file_name, str(target), "audio/wav", duration_sec)
         created += 1
         logger.info("Создан авто-спикер #%s для %s (%s, %.1fs)", speaker_id, display, target, duration_sec)
+    del inference
+    gc.collect()
+    _clear_torch_cuda_cache()
     return created
 
 
