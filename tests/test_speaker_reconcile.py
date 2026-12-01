@@ -34,3 +34,14 @@ class SpeakerReconcileTests(unittest.TestCase):
         labels = [lbl for _,_,lbl in out]
         self.assertEqual(labels[0], labels[2])
         self.assertNotEqual(labels[0], labels[1])
+
+    def test_two_speakers_in_same_window_not_merged(self):
+        sr = 16000
+        a = np.zeros(sr*2, dtype=np.float32); a[0]=1.0
+        b = np.zeros(sr*2, dtype=np.float32); b[0]=2.0
+        audio = np.concatenate([a,b])
+        turns_by_window = [(0.0, [(0.0,2.0,'A'), (0.0,2.0,'B')])]
+        inf = FakeInference({1: np.array([1.0,0.01,0.0], dtype=np.float32), 2: np.array([0.99,0.0,0.0], dtype=np.float32)})
+        out = reconcile_chunked_turns(audio, turns_by_window, inf, sr=sr, min_turn_sec=1.0, min_total_sec=1.0, sim_threshold=0.9)
+        labels = {lbl for _,_,lbl in out}
+        self.assertEqual(len(labels), 2)

@@ -67,14 +67,18 @@ def reconcile_chunked_turns(
     for widx, avg in enumerate(window_label_embs):
         # match in order of duration desc for stability
         labels = sorted(avg.keys(), key=lambda l: window_label_dur[widx].get(l, 0.0), reverse=True)
+        used_global: set[int] = set()
         for lbl in labels:
             emb = avg[lbl]
             best_i, best_sim = -1, -1.0
             for gi, gemb in enumerate(global_centroids):
+                if gi in used_global:
+                    continue
                 sim = cosine(emb, gemb)
                 if sim > best_sim:
                     best_sim, best_i = sim, gi
             if best_i >= 0 and best_sim >= sim_threshold:
+                used_global.add(best_i)
                 gname = f"S{best_i+1}"
                 # update centroid
                 n = global_counts[best_i]
@@ -83,6 +87,7 @@ def reconcile_chunked_turns(
             else:
                 global_centroids.append(emb.copy())
                 global_counts.append(1)
+                used_global.add(len(global_centroids) - 1)
                 gname = f"S{len(global_centroids)}"
             mapping[(widx, lbl)] = gname
         # labels with no embedding get unique names
