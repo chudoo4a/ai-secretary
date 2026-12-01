@@ -205,6 +205,7 @@ def process_queue(
 ) -> int:
     processed = 0
     while not (stop_event and stop_event.is_set()):
+        config = load_config()
         meeting = db.claim_next_queued(config)
         if meeting is None:
             break
@@ -225,6 +226,7 @@ def process_queue(
             db.kv_set(config, "worker_last_error", str(err)[:500])
         processed += 1
     while not (stop_event and stop_event.is_set()):
+        config = load_config()
         meeting = db.claim_resummary(config)
         if meeting is None:
             break
@@ -241,6 +243,7 @@ def process_queue(
             _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
         processed += 1
     while not (stop_event and stop_event.is_set()):
+        config = load_config()
         meeting = db.claim_diarization(config)
         if meeting is None:
             break

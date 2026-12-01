@@ -313,7 +313,7 @@ def render_overview(config: dict[str, Any]) -> None:
                 for key, label in (("llm_model", "конспектов"), ("chat_model", "чата")):
                     model = config.get(key) or config["llm_model"]
                     if model and models and model not in models:
-                        st.warning(f"Модель для {label} «{model}» не установлена. Выполните: ollama pull {model}")
+                        st.warning(f"Модель для {label} «{model}» не установлена в Ollama. Выполните: ollama pull {model}")
             else:
                 st.write(f"Провайдер: OpenAI-compatible ({config.get('ollama_url')}).")
                 if models:
@@ -356,10 +356,21 @@ def _queue_live(config: dict[str, Any]) -> None:
 
     with st.container(border=True):
         st.write(f"**Статус воркера:** {'работает' if running else 'остановлен'}")
-        st.write(f"**Этап:** {stage or '—'}")
+        st.write(f"**Текущий этап:** {stage or '—'}")
         st.progress(progress / 100.0 if progress else 0.0, text=f"{progress}%")
         if active_id:
-            st.caption(f"Текущая встреча: #{active_id}")
+            meeting = db.get_meeting(config, int(active_id)) if str(active_id).isdigit() else None
+            if meeting:
+                st.caption(f"Текущая встреча: #{active_id} · {meeting.get('title') or meeting['file_name']}")
+                detail = []
+                if stage:
+                    detail.append(f"Действие: {stage}")
+                if meeting.get("status") == "processing":
+                    detail.append("Идёт обработка")
+                if detail:
+                    st.info(" · ".join(detail))
+            else:
+                st.caption(f"Текущая встреча: #{active_id}")
 
     meetings = db.list_meetings(
         config, statuses=["queued", "processing", "error", "duplicate"], limit=200
@@ -369,7 +380,12 @@ def _queue_live(config: dict[str, Any]) -> None:
         for meeting in db.list_meetings(config, statuses=["done"], limit=200)
         if meeting.get("error")
     ]
-    if not meetings and not done_with_errors:
+    diarization_queue = [
+        meeting
+        for meeting in db.list_meetings(config, statuses=["done"], limit=200)
+        if int(meeting.get("needs_diarization") or 0) in (1, 2)
+    ]
+    if not meetings and not done_with_errors and not diarization_queue:
         st.success("Очередь пуста, ошибок нет.")
         return
     for meeting in meetings:
@@ -384,6 +400,7 @@ def _queue_live(config: dict[str, Any]) -> None:
             st.write(f"Добавлено: {meeting.get('created_at')}")
             if current:
                 st.progress(progress / 100.0 if progress else 0.0, text=f"{stage} — {progress}%")
+                st.caption(f"Сейчас выполняется: {stage or 'обработка'}")
             if meeting.get("error"):
                 st.error(meeting["error"])
             if meeting["status"] in {"error", "duplicate"}:
@@ -398,6 +415,27 @@ def _queue_live(config: dict[str, Any]) -> None:
                         st.rerun()
                     else:
                         st.error("Эту задачу сейчас нельзя вернуть в очередь")
+    if diarization_queue:
+        st.subheader("Диаризация спикеров")
+        for meeting in diarization_queue:
+            title = meeting.get("title") or meeting["file_name"]
+            current = str(meeting["id"]) == str(active_id)
+            dstate = "Выполняется" if int(meeting.get("needs_diarization") or 0) == 2 else "В очереди"
+            header = f"#{meeting['id']} · {title} · {dstate}"
+            if current and stage:
+                header += f" · {stage}"
+            with st.expander(header, expanded=current):
+                st.write(f"Файл: `{meeting['source_path']}`")
+                st.write(f"Длительность: {format_ts(meeting.get('duration_sec') or 0)}")
+                if current:
+                    st.progress(progress / 100.0 if progress else 0.0, text=f"{stage} — {progress}%")
+                    st.info(f"Сейчас выполняется: {stage or 'диаризация'}")
+                elif int(meeting.get("needs_diarization") or 0) == 1:
+                    st.caption("Ожидает запуск диаризации воркером.")
+                err = meeting.get("error") or ""
+                if err.startswith("Диаризация не выполнена"):
+                    st.error(err)
+
     if done_with_errors:
         st.subheader("Готово, но есть замечания")
         for meeting in done_with_errors:
