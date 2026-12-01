@@ -16,6 +16,7 @@ from .utils import (
     format_ts,
     normalize_summary,
     parse_json_object,
+    secure_chmod,
     sha256_file,
     slugify,
     split_text,
@@ -355,6 +356,67 @@ def build_chunks(
     return chunks
 
 
+def auto_register_unknown_speakers(
+    config: dict[str, Any],
+    audio: Any,
+    turns: list[tuple[float, float, str]],
+    label_to_display: dict[str, str],
+    matched_names: dict[str, str],
+    meeting: dict[str, Any],
+) -> int:
+    import numpy as np
+
+    sr = 16000
+    created = 0
+    meeting_date = str(meeting.get("meeting_date") or meeting.get("created_at") or "")[:10] or "unknown-date"
+    project = str(meeting.get("project") or "").strip()
+    title = str(meeting.get("title") or meeting.get("file_name") or "встреча").strip()
+    samples_dir = db.speaker_samples_dir(config)
+
+    for label, display in label_to_display.items():
+        if display in matched_names:
+            continue
+        label_turns = [(s, e) for s, e, l in turns if l == label and (float(e) - float(s)) >= 1.0]
+        if not label_turns:
+            continue
+        label_turns.sort(key=lambda t: t[1] - t[0], reverse=True)
+        # take up to 3 longest turns, max ~20s total
+        picked: list[np.ndarray] = []
+        total = 0.0
+        for s, e in label_turns[:5]:
+            seg_dur = min(float(e) - float(s), 12.0)
+            ss = max(0, int(float(s) * sr))
+            ee = min(len(audio), int((float(s) + seg_dur) * sr))
+            if ee - ss < sr:
+                continue
+            picked.append(np.asarray(audio[ss:ee], dtype=np.float32))
+            total += (ee - ss) / sr
+            if len(picked) >= 3 or total >= 20.0:
+                break
+        if not picked:
+            continue
+        sample_audio = np.concatenate(picked)
+        duration_sec = float(len(sample_audio)) / sr
+        full_name = f"Новый спикер {display} ({meeting_date})"
+        speaker_id = db.create_speaker(
+            config,
+            full_name,
+            position="",
+            project=project,
+            subordinates="",
+            notes=f"Авто-создан из встречи #{meeting.get('id')} «{title}». Требует подтверждения имени.",
+        )
+        safe_disp = slugify(display) or "speaker"
+        file_name = f"auto_{meeting.get('id')}_{safe_disp}.wav"
+        target = samples_dir / f"speaker_{speaker_id}_{file_name}"
+        _write_wav(sample_audio, target)
+        secure_chmod(target, 0o600)
+        db.add_speaker_sample(config, speaker_id, file_name, str(target), "audio/wav", duration_sec)
+        created += 1
+        logger.info("Создан авто-спикер #%s для %s (%s, %.1fs)", speaker_id, display, target, duration_sec)
+    return created
+
+
 def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
     if not config.get("embedding_model"):
         return
@@ -575,6 +637,13 @@ def process_meeting(
                 except Exception as exc:
                     logger.warning("Сопоставление спикеров по образцам не выполнено: %s", exc)
                     warnings.append(f"Сопоставление спикеров по образцам не выполнено: {exc}")
+                try:
+                    created = auto_register_unknown_speakers(config, audio, turns, label_map, speaker_names, meeting)
+                    if created:
+                        warnings.append(f"Созданы новые спикеры по неизвестным голосам: {created}")
+                except Exception as exc:
+                    logger.warning("Автосоздание спикеров по образцам не выполнено: %s", exc)
+                    warnings.append(f"Автосоздание спикеров по образцам не выполнено: {exc}")
             except Exception as exc:
                 logger.warning("Диаризация не выполнена: %s", exc)
                 warnings.append(f"Диаризация не выполнена: {exc}")

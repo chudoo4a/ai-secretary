@@ -155,3 +155,19 @@ class PipelineLlmTests(unittest.TestCase):
             vec = llm.ollama_embed(cfg, "text")
         self.assertEqual(vec, [0.1, 0.2])
         self.assertIn("/api/embeddings", post.call_args_list[1].args[0])
+
+    def test_auto_register_unknown_speakers(self) -> None:
+        from secretary import db
+        db.init_db(self.config)
+        audio = np.zeros(16000 * 5, dtype=np.float32)
+        turns = [(0.0, 2.0, "A"), (2.1, 4.0, "A")]
+        label_map = {"A": "Спикер 1"}
+        meeting = {"id": 7, "meeting_date": "2026-12-01", "project": "SSO", "title": "Тест"}
+        created = pipeline.auto_register_unknown_speakers(self.config, audio, turns, label_map, {}, meeting)
+        self.assertEqual(created, 1)
+        speakers = db.list_speakers(self.config)
+        self.assertEqual(len(speakers), 1)
+        self.assertIn("Новый спикер Спикер 1", speakers[0]["full_name"])
+        samples = db.list_speaker_samples(self.config, int(speakers[0]["id"]))
+        self.assertEqual(len(samples), 1)
+        self.assertTrue(Path(samples[0]["file_path"]).exists())
