@@ -1305,7 +1305,7 @@ def render_reports(config: dict[str, Any]) -> None:
                         timeout=float(config.get("llm_timeout_seconds", 900)),
                     )
                     status_box.write("5/5 · Добавление источников и сохранение файлов")
-                    progress.progress(88, text="Сохранение документа")
+                    progress.progress(85, text="Сохранение документа")
                     sources = "\n".join(
                         f"{index}. {source_details(chunk)}"
                         for index, chunk in enumerate(chunks, start=1)
@@ -1321,20 +1321,43 @@ def render_reports(config: dict[str, Any]) -> None:
                     docx_path = reports_dir / f"{base}.docx"
                     pdf_path = reports_dir / f"{base}.pdf"
                     atomic_write_text(md_path, content, 0o600)
-                    docx_bytes = report_export.markdown_to_docx_bytes(content, title)
-                    pdf_bytes = report_export.markdown_to_pdf_bytes(content, title)
-                    docx_path.write_bytes(docx_bytes); secure_chmod(docx_path, 0o600)
-                    pdf_path.write_bytes(pdf_bytes); secure_chmod(pdf_path, 0o600)
                     report_id = db.insert_report(
-                        config, title, kind, period, content, str(md_path), str(docx_path), str(pdf_path)
+                        config, title, kind, period, content, str(md_path), None, None
                     )
+                    export_errors = []
+                    docx_bytes = None
+                    pdf_bytes = None
+                    try:
+                        docx_bytes = report_export.markdown_to_docx_bytes(content, title)
+                        docx_path.write_bytes(docx_bytes); secure_chmod(docx_path, 0o600)
+                        db.update_report_paths(config, report_id, path_docx=str(docx_path))
+                    except Exception as exc:
+                        export_errors.append(f"DOCX: {exc}")
+                    try:
+                        pdf_bytes = report_export.markdown_to_pdf_bytes(content, title)
+                        pdf_path.write_bytes(pdf_bytes); secure_chmod(pdf_path, 0o600)
+                        db.update_report_paths(config, report_id, path_pdf=str(pdf_path))
+                    except Exception as exc:
+                        export_errors.append(f"PDF: {exc}")
                     progress.progress(100, text="Готово")
-                    status_box.update(label=f"Документ готов (ID {report_id})", state="complete")
+                    status_box.update(label=f"Документ сохранён (ID {report_id})", state="complete")
                     st.success(f"Документ сохранён, ID {report_id}")
+                    if export_errors:
+                        st.warning("Текст отчёта сохранён, но часть экспортов не создана: " + "; ".join(export_errors))
                     st.markdown(content)
                     c1, c2, c3 = st.columns(3)
-                    c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_path.name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"dl_docx_{report_id}")
-                    c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_path.name, mime="application/pdf", key=f"dl_pdf_{report_id}")
+                    if docx_bytes is None and docx_path.exists():
+                        docx_bytes = docx_path.read_bytes()
+                    if pdf_bytes is None and pdf_path.exists():
+                        pdf_bytes = pdf_path.read_bytes()
+                    if docx_bytes is not None:
+                        c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_path.name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"dl_docx_{report_id}")
+                    else:
+                        c1.caption("DOCX недоступен")
+                    if pdf_bytes is not None:
+                        c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_path.name, mime="application/pdf", key=f"dl_pdf_{report_id}")
+                    else:
+                        c2.caption("PDF недоступен")
                     c3.download_button("Скачать Markdown", content, file_name=md_path.name, mime="text/markdown", key=f"dl_md_{report_id}")
             except Exception as exc:
                 progress.progress(100, text="Ошибка")

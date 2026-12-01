@@ -1225,6 +1225,20 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
     return _row(row)
 
 
+def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None) -> None:
+    sets = []
+    vals: list[Any] = []
+    if path_docx is not None:
+        sets.append("path_docx=?"); vals.append(path_docx)
+    if path_pdf is not None:
+        sets.append("path_pdf=?"); vals.append(path_pdf)
+    if not sets:
+        return
+    vals.append(report_id)
+    with connect(config) as conn:
+        conn.execute(f"UPDATE reports SET {', '.join(sets)} WHERE id=?", vals)
+
+
 def delete_report(config: dict[str, Any], report_id: int) -> dict[str, str | None] | None:
     with connect(config) as conn:
         row = conn.execute("SELECT path, path_docx, path_pdf FROM reports WHERE id=?", (report_id,)).fetchone()
