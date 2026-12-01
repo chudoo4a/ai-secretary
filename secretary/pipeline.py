@@ -887,8 +887,7 @@ def process_meeting(
             duration,
             language,
         )
-        if diarization_deferred:
-            db.set_needs_diarization(config, meeting_id)
+        # queued after finish_meeting below
         if speaker_names:
             db.update_speaker_names(config, meeting_id, speaker_names)
             segments = db.get_segments(config, meeting_id)
@@ -940,6 +939,10 @@ def process_meeting(
             markdown_path,
             "; ".join(warnings) if warnings else None,
         )
+        if diarization_deferred:
+            queued = db.set_needs_diarization(config, meeting_id)
+            if queued:
+                logger.info("Встреча #%s поставлена в очередь диаризации", meeting_id)
         report("Готово", 100)
         logger.info("Готово: %s (устройство %s)", source.name, used_device)
     except Exception as exc:
@@ -1049,6 +1052,12 @@ def diarize_meeting(
         except Exception:
             logger.exception("Не удалось обновить эмбеддинги после диаризации #%s", meeting_id)
         write_markdown(config, meeting_id, status_override="done")
+        # Refresh summary so it reflects speaker labels.
+        try:
+            if db.set_needs_resummary(config, meeting_id):
+                logger.info("После диаризации #%s запланирована пересборка конспекта", meeting_id)
+        except Exception:
+            logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
         report("Готово", 100)
     except Exception as exc:
         logger.exception("Ошибка диаризации встречи #%s", meeting_id)
