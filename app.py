@@ -978,6 +978,26 @@ def render_speakers(config: dict[str, Any]) -> None:
                 st.rerun()
 
     speakers = db.list_speakers(config)
+    unknown = [s for s in speakers if str(s.get("full_name") or "").strip().lower().startswith("новый спикер")]
+    head_l, head_r = st.columns([3, 1])
+    head_l.caption(f"Всего спикеров: {len(speakers)} · неизвестных: {len(unknown)}")
+    if head_r.button("Удалить всех неизвестных", type="secondary", disabled=not unknown, use_container_width=True):
+        removed_speakers = 0
+        removed_files = 0
+        for s in unknown:
+            paths = db.delete_speaker(config, int(s["id"]))
+            removed_speakers += 1
+            for p in paths:
+                spath = _safe_speaker_sample_path(config, p)
+                if spath is None:
+                    continue
+                try:
+                    spath.unlink(missing_ok=True)
+                    removed_files += 1
+                except OSError:
+                    pass
+        st.success(f"Удалено неизвестных спикеров: {removed_speakers}, файлов: {removed_files}")
+        st.rerun()
     if not speakers:
         st.info("Пока нет спикеров. Добавьте первого выше.")
         return
