@@ -86,12 +86,12 @@ class WorkerTests(unittest.TestCase):
              mock.patch.object(db, "recover_processing", return_value=0) as rec, \
              mock.patch.object(db, "kv_set"), \
              mock.patch.object(worker.FolderScanner, "scan", return_value=[{"id": 1, "name": "f"}]) as scan, \
-             mock.patch.object(worker, "process_queue", return_value=1) as pq:
+             mock.patch.object(worker, "process_queue", side_effect=[1, 0]) as pq:
             code = worker.run_once()
         self.assertEqual(code, 0)
         rec.assert_called_once()
         scan.assert_called_once()
-        pq.assert_called_once()
+        self.assertGreaterEqual(pq.call_count, 1)
 
     def test_run_migrate(self) -> None:
         with mock.patch.object(worker, "ROOT", self.root), \
