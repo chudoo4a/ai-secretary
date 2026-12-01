@@ -1301,18 +1301,40 @@ def render_settings(config: dict[str, Any]) -> None:
             help="Для внешних OpenAI-compatible провайдеров. Пусто — не менять. Для Ollama обычно не нужен.",
         )
         clear_llm_api_key = st.checkbox("Удалить сохранённый API key", value=False)
-        llm_model = st.text_input(
-            "Модель для конспектов",
-            value=config["llm_model"],
-            help="Имя модели провайдера. Для OpenAI-compatible указывайте точный id модели (например, бесплатную модель OpenRouter/Groq).",
-        )
-        chat_model = st.text_input(
-            "Модель для чата",
-            value=config.get("chat_model") or config["llm_model"],
-            help="Модель для чата. Можно поставить более лёгкую/быструю модель того же провайдера.",
-        )
-        if models:
-            st.caption("Установленные/доступные модели: " + ", ".join(models[:30]))
+        model_info: list[dict[str, Any]] = []
+        try:
+            model_info = llm.list_model_info(
+                {**config, "llm_provider": llm_provider, "ollama_url": ollama_url.strip(), "llm_api_key": llm_api_key.strip() or config.get("llm_api_key", "")},
+                timeout=8,
+            )
+        except Exception:
+            model_info = []
+        free_ids = [m["id"] for m in model_info if m.get("free") and m.get("type") == "chat"]
+        all_ids = [m["id"] for m in model_info if m.get("type") in ("chat", "")]
+        show_free_only = st.checkbox("Показывать только бесплатные модели (по цене API)", value=bool(free_ids), help="Фильтр по metadata цены из /v1/models. Бесплатность/доступность всё равно зависит от провайдера, региона и аккаунта.")
+        options = free_ids if show_free_only and free_ids else (all_ids or models)
+        def _model_label(mid: str) -> str:
+            m = next((x for x in model_info if x["id"] == mid), None)
+            if not m:
+                return mid
+            tag = "free" if m.get("free") else "paid"
+            return f"{mid} · {tag}"
+
+        current_summary = config.get("llm_model") or ""
+        current_chat = config.get("chat_model") or current_summary
+        summary_options = list(dict.fromkeys(([current_summary] if current_summary else []) + options))
+        chat_options = list(dict.fromkeys(([current_chat] if current_chat else []) + options))
+        if summary_options:
+            llm_model = st.selectbox("Модель для конспектов", summary_options, index=summary_options.index(current_summary) if current_summary in summary_options else 0, format_func=_model_label)
+        else:
+            llm_model = st.text_input("Модель для конспектов", value=current_summary)
+        if chat_options:
+            chat_model = st.selectbox("Модель для чата", chat_options, index=chat_options.index(current_chat) if current_chat in chat_options else 0, format_func=_model_label)
+        else:
+            chat_model = st.text_input("Модель для чата", value=current_chat)
+        if model_info:
+            free_count = len(free_ids)
+            st.caption(f"Моделей от API: {len(model_info)} · бесплатных по цене: {free_count}. Для OpenCode Go некоторые free-модели требуют Contributor/регион/opt-in.")
         embedding_provider = st.selectbox(
             "Провайдер эмбеддингов",
             ["ollama", "openai"],

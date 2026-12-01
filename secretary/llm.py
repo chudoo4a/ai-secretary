@@ -54,16 +54,36 @@ def _post_json(url: str, payload: dict[str, Any], timeout: float, headers: dict[
     return data if isinstance(data, dict) else {"value": data}
 
 
-def list_models(config: dict[str, Any], timeout: float = 5) -> list[str]:
+def list_model_info(config: dict[str, Any], timeout: float = 8) -> list[dict[str, Any]]:
     provider = _provider(config)
+    result: list[dict[str, Any]] = []
     if provider == "openai":
         try:
             data = _post_json_get(_base_url(config) + "/v1/models", timeout, _headers(config), "OpenAI-compatible")
         except LLMError:
-            # many free endpoints don't support /v1/models; don't break UI
             return []
         items = data.get("data", []) if isinstance(data, dict) else []
-        return sorted(str(m.get("id")) for m in items if isinstance(m, dict) and m.get("id"))
+        for m in items:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            cost = m.get("cost", {})
+            text = cost.get("text", {}) if isinstance(cost, dict) else {}
+            inp = text.get("input", {}) if isinstance(text, dict) else {}
+            out = text.get("output", {}) if isinstance(text, dict) else {}
+            in_price = inp.get("price") if isinstance(inp, dict) else None
+            out_price = out.get("price") if isinstance(out, dict) else None
+            free = in_price == 0 and out_price == 0
+            result.append(
+                {
+                    "id": str(m.get("id")),
+                    "name": str(m.get("name") or m.get("id")),
+                    "type": str(m.get("type") or "chat"),
+                    "free": bool(free),
+                    "input_price": in_price,
+                    "output_price": out_price,
+                }
+            )
+        return sorted(result, key=lambda x: (not x["free"], x["id"]))
     try:
         response = requests.get(_base_url(config) + "/api/tags", timeout=timeout)
         response.raise_for_status()
@@ -71,7 +91,14 @@ def list_models(config: dict[str, Any], timeout: float = 5) -> list[str]:
     except (requests.RequestException, ValueError) as exc:
         raise LLMError(f"Ollama недоступен: {exc}") from exc
     models = data.get("models", []) if isinstance(data, dict) else []
-    return sorted(str(model.get("name")) for model in models if model.get("name"))
+    for m in models:
+        if isinstance(m, dict) and m.get("name"):
+            result.append({"id": str(m["name"]), "name": str(m["name"]), "type": "chat", "free": True, "input_price": 0, "output_price": 0})
+    return sorted(result, key=lambda x: x["id"])
+
+
+def list_models(config: dict[str, Any], timeout: float = 5) -> list[str]:
+    return [m["id"] for m in list_model_info(config, timeout=timeout)]
 
 
 def _post_json_get(url: str, timeout: float, headers: dict[str, str], provider: str) -> dict[str, Any]:
