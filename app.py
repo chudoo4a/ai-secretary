@@ -622,29 +622,28 @@ def render_library(config: dict[str, Any]) -> None:
         st.session_state["library_selected_id"] = int(meetings[0]["id"])
     selected_id = int(st.session_state["library_selected_id"])
 
-    st.sidebar.subheader("Проекты")
-    for project_key in ordered_keys:
-        items = grouped[project_key]
-        project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
-        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
-            months: dict[str, list[dict[str, Any]]] = {}
-            for m in items:
-                month = (m.get("meeting_date") or "без даты")[:7]
-                months.setdefault(month, []).append(m)
-            for month in sorted(months.keys(), reverse=True):
-                month_items = months[month]
-                month_expanded = any(int(x["id"]) == selected_id for x in month_items)
-                with st.sidebar.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
-                    for m in month_items:
-                        mid = int(m["id"])
-                        title = m.get("title") or m["file_name"]
-                        prefix = "▶ " if mid == selected_id else "• "
-                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
-                            st.session_state["library_selected_id"] = mid
-                            st.rerun()
+    tree_col, main_col = st.columns([1, 2], gap="medium")
+    with tree_col:
+        st.subheader("Проекты")
+        for project_key in ordered_keys:
+            items = grouped[project_key]
+            with st.expander(f"📁 {project_key} ({len(items)})", expanded=False):
+                months: dict[str, list[dict[str, Any]]] = {}
+                for m in items:
+                    month = (m.get("meeting_date") or "без даты")[:7]
+                    months.setdefault(month, []).append(m)
+                for month in sorted(months.keys(), reverse=True):
+                    month_items = months[month]
+                    with st.expander(f"🗓 {month} ({len(month_items)})", expanded=False):
+                        for m in month_items:
+                            mid = int(m["id"])
+                            title = m.get("title") or m["file_name"]
+                            prefix = "▶ " if mid == selected_id else "• "
+                            if st.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                                st.session_state["library_selected_id"] = mid
+                                st.rerun()
 
-    main = st.container()
-    with main:
+    with main_col:
         meeting = db.get_meeting(config, selected_id)
         if meeting is None:
             st.error("Встреча не найдена")
