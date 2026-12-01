@@ -183,7 +183,9 @@ def connected_models(config: dict[str, Any]) -> tuple[list[str], str | None]:
 
 def render_sidebar(config: dict[str, Any]) -> str:
     st.sidebar.title("ИИ-секретарь")
-    page = st.sidebar.radio("Раздел", PAGES, label_visibility="collapsed")
+    if "nav_page" not in st.session_state or st.session_state["nav_page"] not in PAGES:
+        st.session_state["nav_page"] = PAGES[0]
+    page = st.sidebar.radio("Раздел", PAGES, key="nav_page", label_visibility="collapsed")
     stats = db.stats(config)
     if page in ("Обзор", "Очередь"):
         status = db.worker_status(config)
@@ -329,7 +331,21 @@ def render_overview(config: dict[str, Any]) -> None:
     st.subheader("Последние встречи")
     recent = db.list_meetings(config, limit=12)
     if recent:
-        st.dataframe(meetings_frame(recent), width="stretch", hide_index=True)
+        event = st.dataframe(
+            meetings_frame(recent),
+            width="stretch",
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="overview_recent",
+        )
+        rows = (event.selection or {}).get("rows", []) if event else []
+        if rows:
+            idx = int(rows[0])
+            if 0 <= idx < len(recent):
+                st.session_state["library_selected_id"] = int(recent[idx]["id"])
+                st.session_state["nav_page"] = "Библиотека"
+                st.rerun()
     else:
         st.info("Пока нет обработанных встреч.")
     with st.expander("Как это работает"):
