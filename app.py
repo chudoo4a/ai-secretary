@@ -38,58 +38,6 @@ os.umask(0o077)
 st.set_page_config(page_title="ИИ-секретарь", layout="wide")
 
 PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Чат", "Отчёты", "Настройки"]
-THEME_OPTIONS = {"classic": "Классический", "winter": "Новогодний"}
-
-
-def apply_ui_theme() -> str:
-    theme = st.session_state.get("ui_theme", "classic")
-    if theme not in THEME_OPTIONS:
-        theme = "classic"
-    st.session_state["ui_theme"] = theme
-    if theme == "winter":
-        st.markdown(
-            """
-<style>
-.stApp {
-  background: radial-gradient(circle at 10% 10%, rgba(255,255,255,0.22), transparent 25%),
-              radial-gradient(circle at 90% 0%, rgba(255,220,180,0.18), transparent 20%),
-              linear-gradient(180deg, #0b1d3a 0%, #163a5f 45%, #f4f8ff 100%);
-}
-[data-testid="stHeader"] { background: rgba(11,29,58,0.15); }
-[data-testid="stSidebar"] {
-  background: linear-gradient(180deg, #10284f 0%, #1b4b6b 100%);
-  border-right: 1px solid rgba(255,255,255,0.08);
-}
-[data-testid="stSidebar"] * { color: #eef6ff !important; }
-[data-testid="stSidebar"] .stButton>button, [data-testid="stSidebar"] [data-baseweb="select"] > div {
-  background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.18);
-}
-.block-container { padding-top: 3.2rem; }
-.winter-garland {
-  position: fixed; top: 2.7rem; left: 0; right: 0; height: 18px; z-index: 999;
-  background-image: radial-gradient(circle, #ffd166 3px, transparent 4px),
-                    radial-gradient(circle, #ff6b6b 3px, transparent 4px),
-                    radial-gradient(circle, #7ae582 3px, transparent 4px),
-                    radial-gradient(circle, #7bdff2 3px, transparent 4px);
-  background-size: 80px 18px, 80px 18px, 80px 18px, 80px 18px;
-  background-position: 0 0, 20px 2px, 40px 0, 60px 2px;
-  opacity: .95; pointer-events: none;
-}
-.winter-badge {
-  position: fixed; top: 3.35rem; right: 18rem; z-index: 998;
-  background: rgba(255,255,255,0.88); color: #123; padding: 0.2rem 0.65rem;
-  border-radius: 999px; font-size: 0.82rem; box-shadow: 0 2px 10px rgba(0,0,0,.08);
-}
-div[data-testid="stMetric"], div[data-testid="stExpander"], div.stAlert, div[data-testid="stForm"], div[data-testid="stVerticalBlockBorderWrapper"] {
-  backdrop-filter: blur(2px);
-}
-</style>
-<div class="winter-garland"></div>
-<div class="winter-badge">🎄 Зимний режим</div>
-""",
-            unsafe_allow_html=True,
-        )
-    return theme
 
 
 def human_size(size: int | float | None) -> str:
@@ -1776,19 +1724,9 @@ except (ConfigError, OSError, RuntimeError) as exc:
     st.error(f"Не удалось запустить приложение: {exc}")
     st.stop()
 check_password(config)
-theme = apply_ui_theme()
 pending = st.session_state.pop("nav_page_pending", None)
 if pending in PAGES:
     st.session_state["nav_page"] = pending
-top_spacer, top_theme = st.columns([6, 1.4])
-with top_theme:
-    st.selectbox(
-        "Тема интерфейса",
-        options=list(THEME_OPTIONS.keys()),
-        format_func=lambda k: THEME_OPTIONS[k],
-        key="ui_theme",
-        label_visibility="collapsed",
-    )
 page = render_sidebar(config)
 if page == "Обзор":
     render_overview(config)
