@@ -340,12 +340,8 @@ def render_overview(config: dict[str, Any]) -> None:
         )
 
 
-def render_queue(config: dict[str, Any]) -> None:
-    st.title("Очередь обработки")
-    st.caption(
-        "Новые файлы в папке обнаруживаются автоматически. "
-        "Если обработчик остановлен, запустите его в боковой панели."
-    )
+@st.fragment(run_every=2)
+def _queue_live(config: dict[str, Any]) -> None:
     status = db.worker_status(config)
     running = is_worker_running(status)
     progress = int(status.get("progress") or 0)
@@ -417,6 +413,15 @@ def render_queue(config: dict[str, Any]) -> None:
                         st.rerun()
                     else:
                         st.info("Пересборка уже запланирована")
+
+
+def render_queue(config: dict[str, Any]) -> None:
+    st.title("Очередь обработки")
+    st.caption(
+        "Новые файлы в папке обнаруживаются автоматически. "
+        "Если обработчик остановлен, запустите его в боковой панели."
+    )
+    _queue_live(config)
 
 
 def meeting_label(meeting: dict[str, Any]) -> str:
