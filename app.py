@@ -1509,13 +1509,19 @@ def render_settings(config: dict[str, Any]) -> None:
         )
         clear_llm_api_key = st.checkbox("Удалить сохранённый API key", value=False)
         model_info: list[dict[str, Any]] = []
+        models_error = None
+        same_endpoint = (str(config.get("ollama_url") or "").rstrip("/") == ollama_url.strip().rstrip("/"))
+        probe_key = llm_api_key.strip() or (config.get("llm_api_key", "") if same_endpoint else "")
         try:
             model_info = llm.list_model_info(
-                {**config, "llm_provider": llm_provider, "ollama_url": ollama_url.strip(), "llm_api_key": llm_api_key.strip() or config.get("llm_api_key", "")},
+                {**config, "llm_provider": llm_provider, "ollama_url": ollama_url.strip(), "llm_api_key": probe_key},
                 timeout=8,
             )
-        except Exception:
+        except Exception as exc:
             model_info = []
+            models_error = str(exc)
+        if models_error:
+            st.warning(f"Не удалось загрузить каталог моделей: {models_error}. Можно ввести ID модели вручную.")
         free_ids = [m["id"] for m in model_info if m.get("free") and m.get("type") == "chat"]
         all_ids = [m["id"] for m in model_info if m.get("type") in ("chat", "")]
         show_free_only = st.checkbox("Показывать только бесплатные модели (по цене API)", value=bool(free_ids), help="Фильтр по metadata цены из /v1/models. Бесплатность/доступность всё равно зависит от провайдера, региона и аккаунта.")
@@ -1531,11 +1537,12 @@ def render_settings(config: dict[str, Any]) -> None:
         current_chat = config.get("chat_model") or current_summary
         summary_options = list(dict.fromkeys(([current_summary] if current_summary else []) + options))
         chat_options = list(dict.fromkeys(([current_chat] if current_chat else []) + options))
-        if summary_options:
+        allow_manual = models_error is not None or not summary_options
+        if summary_options and not allow_manual:
             llm_model = st.selectbox("Модель для конспектов", summary_options, index=summary_options.index(current_summary) if current_summary in summary_options else 0, format_func=_model_label)
         else:
             llm_model = st.text_input("Модель для конспектов", value=current_summary)
-        if chat_options:
+        if chat_options and not allow_manual:
             chat_model = st.selectbox("Модель для чата", chat_options, index=chat_options.index(current_chat) if current_chat in chat_options else 0, format_func=_model_label)
         else:
             chat_model = st.text_input("Модель для чата", value=current_chat)

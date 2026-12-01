@@ -60,8 +60,8 @@ def list_model_info(config: dict[str, Any], timeout: float = 8) -> list[dict[str
     if provider == "openai":
         try:
             data = _post_json_get(_base_url(config) + "/v1/models", timeout, _headers(config), "OpenAI-compatible")
-        except LLMError:
-            return []
+        except LLMError as exc:
+            raise
         items = data.get("data", []) if isinstance(data, dict) else []
         for m in items:
             if not isinstance(m, dict) or not m.get("id"):
