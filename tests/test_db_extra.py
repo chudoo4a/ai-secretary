@@ -178,6 +178,26 @@ class DbExtraTests(unittest.TestCase):
         self.assertEqual(m["project"], "P")
         self.assertEqual(int(m["participants_manual"]), 0)
 
+    def test_update_metadata_stale_expected_updated_at_rejected(self) -> None:
+        db.init_db(self.config)
+        mid = self._make_done("M", "2026-01-01", "text")
+        m = db.get_meeting(self.config, mid)
+        ok1 = db.update_metadata(self.config, mid, "T1", "2026-01-01", ["A"], {}, expected_updated_at=m["updated_at"])
+        self.assertTrue(ok1)
+        ok2 = db.update_metadata(self.config, mid, "T2", "2026-01-01", ["B"], {}, expected_updated_at=m["updated_at"])
+        self.assertFalse(ok2)
+        self.assertEqual(db.get_meeting(self.config, mid)["title"], "T1")
+
+    def test_manual_speaker_names_merge(self) -> None:
+        db.init_db(self.config)
+        mid = self._make_done("M", "2026-01-01", "text")
+        db.update_metadata(self.config, mid, "M", "2026-01-01", [], {"Спикер 1": "Иванов"}, expected_updated_at=db.get_meeting(self.config, mid)["updated_at"])
+        db.update_speaker_names(self.config, mid, {"Спикер 1": "Авто", "Спикер 2": "Петров"})
+        m = db.get_meeting(self.config, mid)
+        names = json.loads(m["speaker_names"])
+        self.assertEqual(names["Спикер 1"], "Иванов")
+        self.assertEqual(names["Спикер 2"], "Петров")
+
     def test_diarization_queue_claim_recover(self) -> None:
         db.init_db(self.config)
         mid = self._make_done("M", "2026-01-01", "text")

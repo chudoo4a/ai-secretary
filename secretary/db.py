@@ -13,7 +13,7 @@ from .utils import secure_chmod
 
 
 def now_iso() -> str:
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return datetime.now().astimezone().isoformat(timespec="microseconds")
 
 
 class _Connection(sqlite3.Connection):
