@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import requests
+
+_SESSION_ID = str(uuid.uuid4())
 
 
 class LLMError(RuntimeError):
@@ -27,10 +30,13 @@ def _base_url(config: dict[str, Any]) -> str:
 
 
 def _headers(config: dict[str, Any]) -> dict[str, str]:
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": "ai-secretary/1.0"}
     key = str(config.get("llm_api_key") or "").strip()
     if key:
         headers["Authorization"] = f"Bearer {key}"
+    base = _base_url(config)
+    if "opencode.ai/inference" in base:
+        headers["x-opencode-session"] = _SESSION_ID
     return headers
 
 
