@@ -184,34 +184,44 @@ def connected_models(config: dict[str, Any]) -> tuple[list[str], str | None]:
 def render_sidebar(config: dict[str, Any]) -> str:
     st.sidebar.title("ИИ-секретарь")
     page = st.sidebar.radio("Раздел", PAGES, label_visibility="collapsed")
-    status = db.worker_status(config)
-    running = is_worker_running(status)
-    st.sidebar.divider()
-    if running:
-        st.sidebar.success(f"Обработчик: {status.get('state') or 'работает'}")
-    else:
-        st.sidebar.warning("Обработчик не запущен")
-    if status.get("last_scan"):
-        st.sidebar.caption(f"Последнее сканирование: {status['last_scan'][11:19]}")
-    if running:
-        if st.sidebar.button("Остановить обработчик", width="stretch"):
-            ok, message = stop_worker()
-            (st.sidebar.info if ok else st.sidebar.error)(message)
-            st.rerun()
-    else:
-        if st.sidebar.button("Запустить обработчик", width="stretch"):
-            ok, message = start_worker()
-            (st.sidebar.success if ok else st.sidebar.error)(message)
-            st.rerun()
     stats = db.stats(config)
-    st.sidebar.caption(
-        f"В очереди: {stats.get('queued', 0)} · "
-        f"В работе: {stats.get('processing', 0)} · "
-        f"Ошибок: {stats.get('error', 0)}"
-    )
-    st.sidebar.caption(f"Папка записей: {config['watch_dir']}")
-    if st.sidebar.button("Обновить", width="stretch"):
-        st.rerun()
+    if page in ("Обзор", "Очередь"):
+        status = db.worker_status(config)
+        running = is_worker_running(status)
+        st.sidebar.divider()
+        if running:
+            st.sidebar.success(f"Обработчик: {status.get('state') or 'работает'}")
+        else:
+            st.sidebar.warning("Обработчик не запущен")
+        if status.get("last_scan"):
+            st.sidebar.caption(f"Последнее сканирование: {status['last_scan'][11:19]}")
+        if running:
+            if st.sidebar.button("Остановить обработчик", width="stretch"):
+                ok, message = stop_worker()
+                (st.sidebar.info if ok else st.sidebar.error)(message)
+                st.rerun()
+        else:
+            if st.sidebar.button("Запустить обработчик", width="stretch"):
+                ok, message = start_worker()
+                (st.sidebar.success if ok else st.sidebar.error)(message)
+                st.rerun()
+        st.sidebar.caption(
+            f"В очереди: {stats.get('queued', 0)} · "
+            f"В работе: {stats.get('processing', 0)} · "
+            f"Ошибок: {stats.get('error', 0)}"
+        )
+        st.sidebar.caption(f"Папка записей: {config['watch_dir']}")
+        if st.sidebar.button("Обновить", width="stretch"):
+            st.rerun()
+    elif page != "Библиотека":
+        st.sidebar.divider()
+        st.sidebar.caption(
+            f"В очереди: {stats.get('queued', 0)} · "
+            f"В работе: {stats.get('processing', 0)} · "
+            f"Ошибок: {stats.get('error', 0)}"
+        )
+        if st.sidebar.button("Обновить", width="stretch"):
+            st.rerun()
     return page
 
 
@@ -555,30 +565,29 @@ def render_library(config: dict[str, Any]) -> None:
         st.session_state["library_selected_id"] = int(meetings[0]["id"])
     selected_id = int(st.session_state["library_selected_id"])
 
-    left, right = st.columns([1, 2], gap="large")
-    with left:
-        st.subheader("Проекты")
-        for project_key in ordered_keys:
-            items = grouped[project_key]
-            project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
-            with st.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
-                months: dict[str, list[dict[str, Any]]] = {}
-                for m in items:
-                    month = (m.get("meeting_date") or "без даты")[:7]
-                    months.setdefault(month, []).append(m)
-                for month in sorted(months.keys(), reverse=True):
-                    month_items = months[month]
-                    month_expanded = any(int(x["id"]) == selected_id for x in month_items)
-                    with st.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
-                        for m in month_items:
-                            mid = int(m["id"])
-                            title = m.get("title") or m["file_name"]
-                            prefix = "▶ " if mid == selected_id else "• "
-                            if st.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
-                                st.session_state["library_selected_id"] = mid
-                                st.rerun()
+    st.sidebar.subheader("Проекты")
+    for project_key in ordered_keys:
+        items = grouped[project_key]
+        project_expanded = any(int(x["id"]) == selected_id for x in items) or project_arg == project_key
+        with st.sidebar.expander(f"📁 {project_key} ({len(items)})", expanded=project_expanded):
+            months: dict[str, list[dict[str, Any]]] = {}
+            for m in items:
+                month = (m.get("meeting_date") or "без даты")[:7]
+                months.setdefault(month, []).append(m)
+            for month in sorted(months.keys(), reverse=True):
+                month_items = months[month]
+                month_expanded = any(int(x["id"]) == selected_id for x in month_items)
+                with st.sidebar.expander(f"🗓 {month} ({len(month_items)})", expanded=month_expanded):
+                    for m in month_items:
+                        mid = int(m["id"])
+                        title = m.get("title") or m["file_name"]
+                        prefix = "▶ " if mid == selected_id else "• "
+                        if st.sidebar.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
+                            st.session_state["library_selected_id"] = mid
+                            st.rerun()
 
-    with right:
+    main = st.container()
+    with main:
         meeting = db.get_meeting(config, selected_id)
         if meeting is None:
             st.error("Встреча не найдена")
