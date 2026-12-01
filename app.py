@@ -193,6 +193,14 @@ def render_sidebar(config: dict[str, Any]) -> str:
             st.sidebar.success(f"Обработчик: {status.get('state') or 'работает'}")
         else:
             st.sidebar.warning("Обработчик не запущен")
+        progress_at = status.get("progress_at")
+        if running and status.get("meeting_id") and progress_at:
+            try:
+                age = (datetime.now().astimezone() - datetime.fromisoformat(progress_at)).total_seconds()
+                if age > 120:
+                    st.sidebar.warning(f"Нет обновления прогресса {int(age)}с — возможна зависшая задача")
+            except Exception:
+                pass
         if status.get("last_scan"):
             st.sidebar.caption(f"Последнее сканирование: {status['last_scan'][11:19]}")
         if running:
@@ -1358,6 +1366,14 @@ def render_settings(config: dict[str, Any]) -> None:
             value=clamped_int(config.get("file_stability_seconds"), 0, 3600, 20),
             help="Защита от обработки ещё записываемого файла: файл берётся в работу только после паузы без изменений размера/mtime.",
         )
+        process_timeout_seconds = st.number_input(
+            "Таймаут обработки встречи, секунд",
+            min_value=60,
+            max_value=86400,
+            step=60,
+            value=clamped_int(config.get("process_timeout_seconds"), 60, 86400, 7200),
+            help="Защита от зависаний: если обработка одной встречи превышает таймаут, воркер помечает её ошибкой и переходит к следующей.",
+        )
         st.subheader("Доступ")
         password_set = bool(config.get("ui_password"))
         ui_password = st.text_input(
@@ -1411,6 +1427,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "report_context_chunks": int(report_context_chunks),
                     "worker_poll_seconds": int(poll_seconds),
                     "file_stability_seconds": int(stability_seconds),
+                    "process_timeout_seconds": int(process_timeout_seconds),
                 }
                 if disable_password:
                     updates["ui_password"] = ""

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import logging
+import multiprocessing as mp
 import os
 import signal
 import sys
@@ -14,7 +15,7 @@ from typing import Any
 
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
-from secretary.pipeline import process_meeting, resummarize_meeting
+from secretary.pipeline import resummarize_meeting
 from secretary.scanner import FolderScanner
 from secretary.utils import atomic_write_text
 
@@ -96,7 +97,82 @@ def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: st
         heartbeat.state["text"] = stage
     db.kv_set(config, "worker_stage", stage)
     db.kv_set(config, "worker_progress", str(int(progress)))
+    db.kv_set(config, "worker_progress_at", now_iso())
     db.kv_set(config, "worker_meeting_id", "" if meeting_id is None else str(meeting_id))
+
+
+def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], queue: Any) -> None:
+    try:
+        from secretary import pipeline
+
+        def cb(stage: str, progress: int, meeting_id: int) -> None:
+            queue.put(("progress", stage, int(progress), int(meeting_id)))
+
+        pipeline.process_meeting(config, meeting, progress_cb=cb)
+        queue.put(("done",))
+    except Exception as exc:
+        queue.put(("error", f"{type(exc).__name__}: {exc}"))
+
+
+def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:
+    timeout = int(config.get("process_timeout_seconds", 7200))
+    name = meeting["file_name"]
+    meeting_id = int(meeting["id"])
+    ctx = mp.get_context("spawn")
+    queue = ctx.Queue()
+    proc = ctx.Process(target=_meeting_process_target, args=(config, meeting, queue), daemon=False)
+    proc.start()
+    last_progress = time.monotonic()
+    try:
+        while True:
+            try:
+                msg = queue.get(timeout=5)
+            except Exception:
+                msg = None
+            if msg:
+                kind = msg[0]
+                if kind == "progress":
+                    _, stage, progress, mid = msg
+                    last_progress = time.monotonic()
+                    _set_progress(config, heartbeat, f"{stage}: {name}", progress, mid)
+                elif kind == "error":
+                    err = str(msg[1])[:500]
+                    logger.error("Ошибка подпроцесса обработки #%s: %s", meeting_id, err)
+                    db.fail_meeting(config, meeting_id, err)
+                    return
+                elif kind == "done":
+                    proc.join(timeout=30)
+                    return
+            if not proc.is_alive():
+                proc.join(timeout=5)
+                if proc.exitcode == 0:
+                    return
+                err = f"Подпроцесс обработки завершился аварийно (exit {proc.exitcode})"
+                logger.error("#%s %s", meeting_id, err)
+                db.fail_meeting(config, meeting_id, err)
+                return
+            if time.monotonic() - last_progress > timeout:
+                logger.error("Таймаут обработки #%s (%ss), завершаю подпроцесс", meeting_id, timeout)
+                proc.terminate()
+                proc.join(timeout=10)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=5)
+                db.fail_meeting(
+                    config,
+                    meeting_id,
+                    f"Таймаут обработки ({timeout} сек). Файл слишком сложный или обработка зависла.",
+                )
+                return
+    finally:
+        try:
+            queue.close()
+            queue.join_thread()
+        except Exception:
+            pass
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=5)
 
 
 def process_queue(
@@ -113,10 +189,8 @@ def process_queue(
         if heartbeat is not None:
             heartbeat.state["text"] = f"Обработка: {name}"
         logger.info("Взял в обработку #%s %s", meeting["id"], name)
-        def cb(stage: str, progress: int, meeting_id: int) -> None:
-            _set_progress(config, heartbeat, f"{stage}: {name}", progress, meeting_id)
         _set_progress(config, heartbeat, f"Подготовка: {name}", 1, int(meeting["id"]))
-        process_meeting(config, meeting, progress_cb=cb)
+        process_meeting_with_timeout(config, meeting, heartbeat)
         done = db.get_meeting(config, int(meeting["id"]))
         if done and done.get("status") == "done":
             db.kv_set(config, "worker_last_done_id", str(done["id"]))

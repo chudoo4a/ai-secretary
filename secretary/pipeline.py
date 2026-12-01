@@ -109,6 +109,16 @@ def _transcribe_with_model(
     return segments, detected
 
 
+def _clear_torch_cuda_cache() -> None:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def _run_whisper(
     audio: Any,
     config: dict[str, Any],
@@ -122,6 +132,7 @@ def _run_whisper(
     finally:
         del model
         gc.collect()
+        _clear_torch_cuda_cache()
 
 
 def transcribe(
@@ -186,6 +197,7 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
             pass
         del pipeline
         gc.collect()
+        _clear_torch_cuda_cache()
     if not turns:
         raise RuntimeError("диаризация не нашла реплик")
     return turns
@@ -313,6 +325,7 @@ def identify_speakers_by_samples(
         else:
             os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
         gc.collect()
+        _clear_torch_cuda_cache()
 
 
 def build_transcript_text(
@@ -608,15 +621,6 @@ def process_meeting(
                     f"Копия уже обработанной встречи #{duplicate['id']}",
                 )
                 return
-        if not force:
-            duplicate = db.find_done_by_hash(config, file_hash, meeting_id)
-            if duplicate is not None:
-                db.mark_duplicate(
-                    config,
-                    meeting_id,
-                    f"Копия уже обработанной встречи #{duplicate['id']}",
-                )
-                return
         db.update_file_info(config, meeting_id, file_hash)
         report("Чтение аудио", 15)
         logger.info("Читаю аудио: %s", source)
@@ -671,6 +675,7 @@ def process_meeting(
                         raise
                     logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
                     gc.collect()
+                    _clear_torch_cuda_cache()
                     try:
                         whisper_model = _load_whisper_model(config, "cpu", "int8")
                         used_device = "cpu"
@@ -700,6 +705,7 @@ def process_meeting(
                             logger.warning("Ошибка транскрибации части %s на %s, перехожу на CPU", chunk_label, used_device)
                             del whisper_model
                             gc.collect()
+                            _clear_torch_cuda_cache()
                             try:
                                 whisper_model = _load_whisper_model(config, "cpu", "int8")
                             except Exception:
@@ -719,6 +725,7 @@ def process_meeting(
                 if whisper_model is not None:
                     del whisper_model
                 gc.collect()
+                _clear_torch_cuda_cache()
 
         if not segments:
             del audio
