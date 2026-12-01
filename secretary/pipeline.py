@@ -1076,6 +1076,8 @@ def diarize_meeting(
             _add_embeddings(config, chunks)
         except Exception:
             logger.exception("Не удалось посчитать эмбеддинги после диаризации #%s", meeting_id)
+        cur_err = str(current.get("error") or "").strip()
+        keep_err = cur_err if cur_err and not cur_err.startswith("Диаризация") else None
         db.replace_meeting_artifacts(
             config,
             meeting_id,
@@ -1084,7 +1086,8 @@ def diarize_meeting(
             transcript,
             speaker_names=speaker_names,
             needs_diarization=0,
-            clear_error=True,
+            error=keep_err,
+            clear_error=keep_err is None,
         )
         write_markdown(config, meeting_id, status_override="done")
         # Refresh summary so it reflects speaker labels.

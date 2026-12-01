@@ -144,10 +144,11 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     err = str(msg[1])[:500]
                     logger.error("Ошибка подпроцесса обработки #%s: %s", meeting_id, err)
                     if task == "diarize":
+                        db.kv_set(config, "worker_last_error", str(err)[:500])
                         with db.connect(config) as conn:
                             conn.execute(
                                 "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                                (err[:5000], now_iso(), meeting_id),
+                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
                             )
                     else:
                         db.fail_meeting(config, meeting_id, err)
@@ -162,10 +163,11 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 err = f"Подпроцесс обработки завершился аварийно (exit {proc.exitcode})"
                 logger.error("#%s %s", meeting_id, err)
                 if task == "diarize":
+                    db.kv_set(config, "worker_last_error", str(err)[:500])
                     with db.connect(config) as conn:
                         conn.execute(
                             "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                            (err[:5000], now_iso(), meeting_id),
+                            (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
                         )
                 else:
                     db.fail_meeting(config, meeting_id, err)
