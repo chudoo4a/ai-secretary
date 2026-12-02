@@ -15,6 +15,7 @@ from typing import Any
 
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
+from secretary.monitoring import log_metrics
 from secretary.pipeline import diarize_meeting, resummarize_meeting
 from secretary.scanner import FolderScanner
 from secretary.utils import atomic_write_text
@@ -50,6 +51,9 @@ class Heartbeat:
             db.kv_set(self.config, "worker_heartbeat", now_iso())
             db.kv_set(self.config, "worker_state", str(self.state["text"]))
             db.kv_set(self.config, "worker_pid", str(os.getpid()))
+            # periodic metrics snapshot; keep light (no torch)
+            if int(time.time()) % 30 < 6:
+                log_metrics(self.config, "heartbeat", pid=os.getpid(), stage=str(self.state.get("text") or ""), meeting_id=self.state.get("meeting_id"))
         except Exception:
             logger.exception("Не удалось обновить heartbeat")
 
@@ -102,19 +106,35 @@ def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: st
 
 
 def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], queue: Any) -> None:
+    from secretary.monitoring import log_metrics
+    import traceback
+    meeting_id = int(meeting.get("id") or 0)
+    task = str(meeting.get("_task") or "process")
     try:
+        log_metrics(config, "subprocess_start", meeting_id=meeting_id, task=task, file=meeting.get("file_name"), include_torch=True)
         from secretary import pipeline
 
-        def cb(stage: str, progress: int, meeting_id: int) -> None:
-            queue.put(("progress", stage, int(progress), int(meeting_id)))
+        def cb(stage: str, progress: int, mid: int) -> None:
+            queue.put(("progress", stage, int(progress), int(mid)))
+            try:
+                # throttle heavy torch stats to stage transitions roughly
+                if int(progress) in (1,20,40,60,80,85,95,100) or "окно" in stage.lower():
+                    log_metrics(config, "stage", meeting_id=int(mid), task=task, stage=stage, progress=int(progress), include_torch=True)
+            except Exception:
+                pass
 
-        task = meeting.get("_task")
         if task == "diarize":
             pipeline.diarize_meeting(config, meeting, progress_cb=cb)
         else:
             pipeline.process_meeting(config, meeting, progress_cb=cb)
+        log_metrics(config, "subprocess_done", meeting_id=meeting_id, task=task, include_torch=True)
         queue.put(("done",))
     except Exception as exc:
+        tb = traceback.format_exc(limit=30)
+        try:
+            log_metrics(config, "subprocess_error", meeting_id=meeting_id, task=task, error=str(exc)[:500], traceback=tb[-4000:], include_torch=True)
+        except Exception:
+            pass
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
 
 
@@ -214,18 +234,26 @@ def process_queue(
         name = meeting["file_name"]
         if heartbeat is not None:
             heartbeat.state["text"] = f"Обработка: {name}"
+            heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Взял в обработку #%s %s", meeting["id"], name)
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="process", file=name, size=meeting.get("file_size"), duration_sec=meeting.get("duration_sec"))
         _set_progress(config, heartbeat, f"Подготовка: {name}", 1, int(meeting["id"]))
+        t0 = time.monotonic()
         process_meeting_with_timeout(config, meeting, heartbeat)
+        dt = round(time.monotonic() - t0, 2)
         done = db.get_meeting(config, int(meeting["id"]))
         if done and done.get("status") == "done":
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Готово: {name}", 100, int(meeting["id"]))
+            log_metrics(config, "meeting_done", meeting_id=int(meeting["id"]), task="process", file=name, seconds=dt)
         else:
             err = (done or {}).get("error") or "ошибка обработки"
             _set_progress(config, heartbeat, f"Ошибка: {name}", 100, int(meeting["id"]))
             db.kv_set(config, "worker_last_error", str(err)[:500])
+            log_metrics(config, "meeting_failed", meeting_id=int(meeting["id"]), task="process", file=name, seconds=dt, error=str(err)[:500])
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = None
         processed += 1
     while not (stop_event and stop_event.is_set()):
         config = load_config()
@@ -235,14 +263,28 @@ def process_queue(
         name = meeting["file_name"]
         if heartbeat is not None:
             heartbeat.state["text"] = f"Конспект: {name}"
+            heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Пересобираю конспект #%s", meeting["id"])
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="resummary", file=name)
         _set_progress(config, heartbeat, f"Пересборка конспекта: {name}", 50, int(meeting["id"]))
-        resummarize_meeting(config, meeting)
+        t0=time.monotonic()
+        try:
+            resummarize_meeting(config, meeting)
+            ok=True; err=""
+        except Exception as exc:
+            ok=False; err=str(exc)[:500]
+            logger.exception("Ошибка пересборки конспекта #%s", meeting["id"])
+        dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
-        if done and not done.get("error"):
+        if ok and done and not done.get("error"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
+            log_metrics(config, "meeting_done", meeting_id=int(meeting["id"]), task="resummary", file=name, seconds=dt)
+        else:
+            log_metrics(config, "meeting_failed", meeting_id=int(meeting["id"]), task="resummary", file=name, seconds=dt, error=err or str((done or {}).get('error') or '')[:500])
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = None
         processed += 1
     while not (stop_event and stop_event.is_set()):
         config = load_config()
@@ -250,15 +292,26 @@ def process_queue(
         if meeting is None:
             break
         name = meeting["file_name"]
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Диаризация #%s %s", meeting["id"], name)
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="diarize", file=name, duration_sec=meeting.get("duration_sec"))
         _set_progress(config, heartbeat, f"Подготовка диаризации: {name}", 1, int(meeting["id"]))
-        # run in same watchdog process infra by calling through wrapper? simple: direct with progress via kv
+        t0=time.monotonic()
         process_meeting_with_timeout(config, {**meeting, "_task": "diarize"}, heartbeat)
+        dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
         if done and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Диаризация готова: {name}", 100, int(meeting["id"]))
+            log_metrics(config, "meeting_done", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt)
+        else:
+            err = str((done or {}).get("error") or "диаризация не выполнена")[:500]
+            db.kv_set(config, "worker_last_error", err)
+            log_metrics(config, "meeting_failed", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=err)
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = None
         processed += 1
     _set_progress(config, heartbeat, "Ожидание", 0, None)
     return processed
@@ -350,6 +403,7 @@ def run_forever() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        log_metrics(config, "worker_start", pid=os.getpid())
         while not stop_event.is_set():
             try:
                 heartbeat.state["text"] = "Сканирую папку"
@@ -357,15 +411,18 @@ def run_forever() -> int:
                 db.kv_set(config, "last_scan", now_iso())
                 for item in found:
                     logger.info("Новый файл: #%s %s", item["id"], item["name"])
+                    log_metrics(config, "file_queued", meeting_id=item.get("id"), file=item.get("name"))
                 heartbeat.state["text"] = "Ожидание"
                 processed = process_queue(config, heartbeat, stop_event)
                 if processed == 0:
                     stop_event.wait(float(config.get("worker_poll_seconds", 10)))
-            except Exception:
+            except Exception as exc:
                 logger.exception("Ошибка основного цикла")
+                log_metrics(config, "worker_loop_error", error=str(exc)[:500])
                 stop_event.wait(10)
     finally:
         heartbeat.state["text"] = "Остановлен"
+        guarded("metrics", lambda: log_metrics(config, "worker_stop", pid=os.getpid()))
         guarded(
             "состояние", lambda: db.kv_set(config, "worker_state", "Остановлен")
         )

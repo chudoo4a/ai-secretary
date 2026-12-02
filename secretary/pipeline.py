@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import db, llm
+from .monitoring import log_metrics
 from .utils import (
     atomic_write_text,
     ensure_private_dir,
@@ -1062,7 +1063,9 @@ def diarize_meeting(
     meeting: dict[str, Any],
     progress_cb: Any | None = None,
 ) -> None:
+    import time as _time
     meeting_id = int(meeting["id"])
+    t0 = _time.monotonic()
 
     def report(stage: str, progress: int) -> None:
         if progress_cb is None:
@@ -1176,9 +1179,11 @@ def diarize_meeting(
                 logger.warning("Не удалось поставить пересборку конспекта после диаризации #%s", meeting_id)
         except Exception:
             logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
+        log_metrics(config, "diarize_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), include_torch=True)
         report("Готово", 100)
     except Exception as exc:
         logger.exception("Ошибка диаризации встречи #%s", meeting_id)
+        log_metrics(config, "diarize_error", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), error=str(exc)[:500], include_torch=True)
         with db.connect(config) as conn:
             conn.execute("UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?", (f"Диаризация не выполнена: {exc}"[:5000], db.now_iso(), meeting_id))
     finally:
@@ -1191,7 +1196,10 @@ def diarize_meeting(
 
 
 def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
+    import time as _time
     meeting_id = int(meeting["id"])
+    t0=_time.monotonic()
+    log_metrics(config, "resummary_start", meeting_id=meeting_id, file=meeting.get("file_name"))
     try:
         current = db.get_meeting(config, meeting_id)
         if (
@@ -1203,7 +1211,6 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
         segments = db.get_segments(config, meeting_id)
         if not segments:
             raise RuntimeError("нет сохранённой расшифровки")
-        speaker_names = json.loads(meeting.get("speaker_names") or "{}")
         curm = db.get_meeting(config, meeting_id) or meeting
         try:
             speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
@@ -1226,9 +1233,11 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
         )
         markdown_path = write_markdown(config, meeting_id, status_override="done")
         if db.finish_meeting(config, meeting_id, markdown_path):
+            log_metrics(config, "resummary_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2))
             logger.info("Конспект пересобран для встречи #%s", meeting_id)
     except Exception as exc:
         logger.exception("Ошибка пересборки конспекта #%s", meeting_id)
+        log_metrics(config, "resummary_error", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), error=str(exc)[:500])
         try:
             current = db.get_meeting(config, meeting_id)
             if current is not None:
