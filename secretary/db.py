@@ -1256,10 +1256,14 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
         conn.execute("DELETE FROM speakers WHERE id=?", (int(source_speaker_id),))
         conn.execute("UPDATE speakers SET updated_at=? WHERE id=?", (now_iso(), int(target_speaker_id)))
         # Propagate display-name mapping in meetings JSON fields.
+        affected_meeting_ids: list[int] = []
         if src_name and src_name != tgt_name:
-            rows = conn.execute("SELECT id, speaker_names, speaker_names_manual, participants, participants_llm FROM meetings").fetchall()
+            rows = conn.execute("SELECT id, speaker_names, speaker_names_manual, participants, participants_llm, markdown_path, status FROM meetings").fetchall()
             for r in rows:
                 changed = False
+                # also detect in segments/chunks for deterministic remap
+                seg_hit = conn.execute("SELECT 1 FROM segments WHERE meeting_id=? AND speaker=? LIMIT 1", (int(r["id"]), src_name)).fetchone()
+                chunk_hit = conn.execute("SELECT 1 FROM chunks WHERE meeting_id=? AND text LIKE ? LIMIT 1", (int(r["id"]), f"%[{src_name}]%")).fetchone()
                 def _replace_map(raw):
                     nonlocal changed
                     try:
@@ -1296,9 +1300,39 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                 snm=_replace_map(r["speaker_names_manual"])
                 p=_replace_list(r["participants"])
                 pl=_replace_list(r["participants_llm"])
-                if changed:
-                    conn.execute("UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
-                                 (sn,snm,p,pl,now_iso(), int(r["id"])))
+                if changed or seg_hit or chunk_hit:
+                    affected_meeting_ids.append(int(r["id"]))
+                    if changed:
+                        conn.execute("UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
+                                     (sn,snm,p,pl,now_iso(), int(r["id"])))
+                    # deterministic artifact remap (no LLM resummary)
+                    conn.execute("UPDATE segments SET speaker=? WHERE meeting_id=? AND speaker=?", (tgt_name, int(r["id"]), src_name))
+                    conn.execute("UPDATE chunks SET text=REPLACE(text, ?, ?) WHERE meeting_id=? AND text LIKE ?", (f"[{src_name}]", f"[{tgt_name}]", int(r["id"]), f"%[{src_name}]%"))
+                    # file remap best-effort
+                    for pth_key in ("markdown_path",):
+                        pth = str(r[pth_key] or "").strip()
+                        if not pth: continue
+                        pp = Path(pth)
+                        if not pp.exists(): continue
+                        try:
+                            txt = pp.read_text(encoding='utf-8', errors='replace')
+                            new_txt = txt.replace(f"[{src_name}]", f"[{tgt_name}]").replace(f"- {src_name}", f"- {tgt_name}")
+                            new_txt = new_txt.replace(f" {src_name}: ", f" {tgt_name}: ")
+                            if new_txt.startswith(src_name + ": "):
+                                new_txt = tgt_name + ": " + new_txt[len(src_name)+2:]
+                            new_txt = new_txt.replace("\n" + src_name + ": ", "\n" + tgt_name + ": ")
+                            if new_txt != txt:
+                                pp.write_text(new_txt, encoding='utf-8')
+                        except Exception:
+                            pass
+    return {
+        "source_id": int(source_speaker_id),
+        "target_id": int(target_speaker_id),
+        "moved_samples": moved_samples,
+        "target_name": tgt_name,
+        "source_name": src_name,
+        "affected_meeting_ids": affected_meeting_ids,
+    }
     return {
         "source_id": int(source_speaker_id),
         "target_id": int(target_speaker_id),

@@ -48,15 +48,25 @@ class MergeSpeakerTests(unittest.TestCase):
     def test_merge_propagates_names_to_meetings(self) -> None:
         target = db.create_speaker(self.cfg, "Target Name", "")
         source = db.create_speaker(self.cfg, "Source Name", "")
+        md = Path(self.cfg['reports_dir'])/'m.md'
+        md.write_text('## Участники\n- Source Name\n\n[Source Name]: hi', encoding='utf-8')
         with db.connect(self.cfg) as conn:
-            conn.execute("INSERT INTO meetings(file_name,source_path,file_size,file_mtime,status,created_at,updated_at,speaker_names,speaker_names_manual,participants,participants_llm,source_fingerprint) VALUES('f','/tmp/f',1,1,'done',datetime('now'),datetime('now'),?,?,?,?,?)",
-                         ('{"S1":"Source Name"}','{"S1":"Source Name"}','["Source Name","X"]','["Source Name"]','fp-test'))
+            conn.execute("INSERT INTO meetings(file_name,source_path,file_size,file_mtime,status,created_at,updated_at,speaker_names,speaker_names_manual,participants,participants_llm,source_fingerprint,markdown_path) VALUES('f','/tmp/f',1,1,'done',datetime('now'),datetime('now'),?,?,?,?,?,?)",
+                         ('{"S1":"Source Name"}','{"S1":"Source Name"}','["Source Name","X"]','["Source Name"]','fp-test',str(md)))
+            mid = conn.execute('SELECT id FROM meetings').fetchone()['id']
+            conn.execute("INSERT INTO segments(meeting_id,start_sec,end_sec,speaker,text) VALUES(?,?,?,?,?)", (mid,0,1,'Source Name','hello'))
+            conn.execute("INSERT INTO chunks(meeting_id,start_sec,end_sec,speaker,text) VALUES(?,?,?,?,?)", (mid,0,1,'Source Name','[Source Name] hello'))
         db.merge_speakers(self.cfg, source, target)
         with db.connect(self.cfg) as conn:
             r = conn.execute("SELECT speaker_names,speaker_names_manual,participants,participants_llm FROM meetings").fetchone()
+            seg = conn.execute("SELECT speaker FROM segments").fetchone()['speaker']
+            chk = conn.execute("SELECT text FROM chunks").fetchone()['text']
         import json
         self.assertEqual(json.loads(r["speaker_names"])["S1"], "Target Name")
         self.assertEqual(json.loads(r["participants"])[0], "Target Name")
+        self.assertEqual(seg, 'Target Name')
+        self.assertIn('[Target Name]', chk)
+        self.assertIn('Target Name', md.read_text(encoding='utf-8'))
 
 if __name__ == "__main__":
     unittest.main()
