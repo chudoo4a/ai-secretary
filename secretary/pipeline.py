@@ -867,10 +867,13 @@ def process_meeting(
             raise RuntimeError("файл изменился во время обработки; повторите сканирование")
         expected_size = meeting.get("file_size")
         expected_mtime = meeting.get("file_mtime")
+        expected_hash = str(meeting.get("file_hash") or "").strip()
         if expected_size is not None and int(expected_size) != int(stat_after.st_size):
             raise RuntimeError("файл на диске отличается от зарегистрированной версии")
         if expected_mtime is not None and abs(float(expected_mtime) - float(stat_after.st_mtime)) > 0.001:
             raise RuntimeError("файл на диске отличается от зарегистрированной версии")
+        if expected_hash and file_hash != expected_hash:
+            raise RuntimeError("файл на диске отличается от зарегистрированной версии (hash)")
         force = False
         try:
             row = db.get_meeting(config, meeting_id)

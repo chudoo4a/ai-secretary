@@ -56,16 +56,25 @@ class FolderScanner:
             elif now - state[2] < stability:
                 continue
             source_fingerprint = fingerprint(path, size, mtime_ns)
-            # Guard: same path exists but file changed (size/mtime differ) -> do not auto-enqueue as new/duplicate.
+            # Guard: same path exists but file changed -> do not auto-enqueue as new/duplicate.
             try:
                 with db.connect(config) as conn:
                     drift = conn.execute("SELECT id,file_size,file_mtime,status,file_hash FROM meetings WHERE source_path=? ORDER BY id DESC LIMIT 1", (str(resolved),)).fetchone()
             except Exception:
                 drift = None
             if drift and (int(drift["file_size"] or 0) != size or abs(float(drift["file_mtime"] or 0.0) - float(stat.st_mtime)) > 0.001):
-                # Keep state so if user replaces with different file, we still wait stability window.
                 self._states[key] = (size, mtime_ns, now)
                 continue
+            old_hash = str((drift["file_hash"] if drift else "") or "").strip()
+            if old_hash:
+                try:
+                    from .utils import sha256_file as _sha
+                    cur_hash = _sha(resolved)
+                except Exception:
+                    cur_hash = ""
+                if cur_hash and cur_hash != old_hash:
+                    self._states[key] = (size, mtime_ns, now)
+                    continue
             if db.has_fingerprint(config, source_fingerprint):
                 self._states.pop(key, None)
                 continue

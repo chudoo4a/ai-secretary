@@ -1374,12 +1374,16 @@ def render_reports(config: dict[str, Any]) -> None:
                         db.update_report_paths(config, report_id, path_docx=str(docx_path))
                     except Exception as exc:
                         export_errors.append(f"DOCX: {exc}")
+                        try: db.update_report_export_status(config, report_id, docx_status="error", export_error=f"DOCX: {exc}")
+                        except Exception: pass
                     try:
                         pdf_bytes = report_export.markdown_to_pdf_bytes(content, title)
                         pdf_path.write_bytes(pdf_bytes); secure_chmod(pdf_path, 0o600)
                         db.update_report_paths(config, report_id, path_pdf=str(pdf_path))
                     except Exception as exc:
                         export_errors.append(f"PDF: {exc}")
+                        try: db.update_report_export_status(config, report_id, pdf_status="error", export_error=f"PDF: {exc}")
+                        except Exception: pass
                     progress.progress(100, text="Готово")
                     status_box.update(label=f"Документ сохранён (ID {report_id})", state="complete")
                     st.success(f"Документ сохранён, ID {report_id}")
@@ -1432,9 +1436,11 @@ def render_reports(config: dict[str, Any]) -> None:
                 if report is None:
                     st.warning("Отчёт не найден")
                     continue
-                st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']}")
+                st.caption(f"Период: {report.get('period') or '—'} · {report['created_at']} · DOCX: {report.get('docx_status','?')} · PDF: {report.get('pdf_status','?')}")
+                if str(report.get('export_error') or '').strip():
+                    st.warning(str(report.get('export_error'))[:500])
                 st.markdown(report["content"])
-                c1, c2, c3 = st.columns(3)
+                c1, c2, c3, c4 = st.columns(4)
                 title = report.get("title") or f"report_{rid}"
                 docx_p = Path(report.get("path_docx") or "") if report.get("path_docx") else None
                 pdf_p = Path(report.get("path_pdf") or "") if report.get("path_pdf") else None
@@ -1442,14 +1448,44 @@ def render_reports(config: dict[str, Any]) -> None:
                 if docx_p and docx_p.exists():
                     docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
                 else:
-                    docx_bytes = report_export.markdown_to_docx_bytes(report["content"], title); docx_name = f"report_{rid}.docx"
+                    try:
+                        docx_bytes = report_export.markdown_to_docx_bytes(report["content"], title); docx_name = f"report_{rid}.docx"
+                    except Exception:
+                        docx_bytes, docx_name = None, f"report_{rid}.docx"
                 if pdf_p and pdf_p.exists():
                     pdf_bytes = pdf_p.read_bytes(); pdf_name = pdf_p.name
                 else:
-                    pdf_bytes = report_export.markdown_to_pdf_bytes(report["content"], title); pdf_name = f"report_{rid}.pdf"
-                c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"saved_docx_{rid}")
-                c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_name, mime="application/pdf", key=f"saved_pdf_{rid}")
+                    try:
+                        pdf_bytes = report_export.markdown_to_pdf_bytes(report["content"], title); pdf_name = f"report_{rid}.pdf"
+                    except Exception:
+                        pdf_bytes, pdf_name = None, f"report_{rid}.pdf"
+                if docx_bytes is not None:
+                    c1.download_button("Скачать Word (.docx)", docx_bytes, file_name=docx_name, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"saved_docx_{rid}")
+                else:
+                    c1.caption("DOCX недоступен")
+                if pdf_bytes is not None:
+                    c2.download_button("Скачать PDF", pdf_bytes, file_name=pdf_name, mime="application/pdf", key=f"saved_pdf_{rid}")
+                else:
+                    c2.caption("PDF недоступен")
                 c3.download_button("Скачать Markdown", report["content"], file_name=(md_p.name if md_p else f"report_{rid}.md"), mime="text/markdown", key=f"saved_md_{rid}")
+                if c4.button("Переделать экспорт", key=f"reexp_{rid}"):
+                    errs=[]
+                    try:
+                        b=report_export.markdown_to_docx_bytes(report["content"], title)
+                        pth=Path(config['reports_dir']).expanduser()/docx_name; atomic_write_text(Path(str(pth)+'.tmp'),'',0o600) if False else None
+                        pth.write_bytes(b); secure_chmod(pth,0o600)
+                        db.update_report_paths(config, rid, path_docx=str(pth))
+                    except Exception as exc:
+                        db.update_report_export_status(config, rid, docx_status='error', export_error=f"DOCX: {exc}"); errs.append(str(exc))
+                    try:
+                        b=report_export.markdown_to_pdf_bytes(report["content"], title)
+                        pth=Path(config['reports_dir']).expanduser()/pdf_name; pth.write_bytes(b); secure_chmod(pth,0o600)
+                        db.update_report_paths(config, rid, path_pdf=str(pth))
+                    except Exception as exc:
+                        db.update_report_export_status(config, rid, pdf_status='error', export_error=f"PDF: {exc}"); errs.append(str(exc))
+                    if errs: st.warning('; '.join(errs))
+                    else: st.success('Экспорт обновлён')
+                    st.rerun()
 
 
 def render_settings(config: dict[str, Any]) -> None:

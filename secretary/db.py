@@ -131,7 +131,11 @@ CREATE TABLE IF NOT EXISTS reports (
     path TEXT,
     path_docx TEXT,
     path_pdf TEXT,
-    created_at TEXT NOT NULL
+    docx_status TEXT NOT NULL DEFAULT 'pending',
+    pdf_status TEXT NOT NULL DEFAULT 'pending',
+    export_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS kv (
@@ -174,7 +178,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -229,6 +233,18 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE meetings ADD COLUMN processing_attempts INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE meetings ADD COLUMN last_error_type TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN cpu_fallback INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+    (
+        11,
+        """
+        ALTER TABLE reports ADD COLUMN docx_status TEXT NOT NULL DEFAULT 'pending';
+        ALTER TABLE reports ADD COLUMN pdf_status TEXT NOT NULL DEFAULT 'pending';
+        ALTER TABLE reports ADD COLUMN export_error TEXT NOT NULL DEFAULT '';
+        ALTER TABLE reports ADD COLUMN updated_at TEXT;
+        UPDATE reports SET docx_status=CASE WHEN path_docx IS NOT NULL AND path_docx<>'' THEN 'ok' ELSE 'pending' END;
+        UPDATE reports SET pdf_status=CASE WHEN path_pdf IS NOT NULL AND path_pdf<>'' THEN 'ok' ELSE 'pending' END;
+        UPDATE reports SET updated_at=created_at WHERE updated_at IS NULL OR updated_at='';
         """,
     ),
 ]
@@ -1332,11 +1348,13 @@ def insert_report(
     path_docx: str | None = None,
     path_pdf: str | None = None,
 ) -> int:
+    docx_status = "ok" if path_docx else "pending"
+    pdf_status = "ok" if path_pdf else "pending"
     with connect(config) as conn:
         cursor = conn.execute(
-            "INSERT INTO reports(title, kind, period, content, path, path_docx, path_pdf, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-            (title, kind, period, content, path, path_docx, path_pdf, now_iso()),
+            "INSERT INTO reports(title, kind, period, content, path, path_docx, path_pdf, docx_status, pdf_status, export_error, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, kind, period, content, path, path_docx, path_pdf, docx_status, pdf_status, "", now_iso(), now_iso()),
         )
         return int(cursor.lastrowid)
 
@@ -1344,7 +1362,7 @@ def insert_report(
 def list_reports(config: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
     with connect(config) as conn:
         rows = conn.execute(
-            "SELECT id, title, kind, period, path, path_docx, path_pdf, created_at FROM reports "
+            "SELECT id, title, kind, period, path, path_docx, path_pdf, docx_status, pdf_status, export_error, created_at, updated_at FROM reports "
             "ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
@@ -1358,13 +1376,29 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
 
 
 def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None) -> None:
-    sets = []
-    vals: list[Any] = []
+    sets = ["updated_at=?"]
+    vals: list[Any] = [now_iso()]
     if path_docx is not None:
-        sets.append("path_docx=?"); vals.append(path_docx)
+        sets.extend(["path_docx=?", "docx_status=?"]); vals.extend([path_docx, "ok" if path_docx else "pending"])
     if path_pdf is not None:
-        sets.append("path_pdf=?"); vals.append(path_pdf)
-    if not sets:
+        sets.extend(["path_pdf=?", "pdf_status=?"]); vals.extend([path_pdf, "ok" if path_pdf else "pending"])
+    if len(sets) == 1:
+        return
+    vals.append(report_id)
+    with connect(config) as conn:
+        conn.execute(f"UPDATE reports SET {', '.join(sets)} WHERE id=?", vals)
+
+
+def update_report_export_status(config: dict[str, Any], report_id: int, docx_status: str | None = None, pdf_status: str | None = None, export_error: str | None = None) -> None:
+    sets = ["updated_at=?"]
+    vals: list[Any] = [now_iso()]
+    if docx_status is not None:
+        sets.append("docx_status=?"); vals.append(str(docx_status))
+    if pdf_status is not None:
+        sets.append("pdf_status=?"); vals.append(str(pdf_status))
+    if export_error is not None:
+        sets.append("export_error=?"); vals.append(str(export_error)[:5000])
+    if len(sets) == 1:
         return
     vals.append(report_id)
     with connect(config) as conn:

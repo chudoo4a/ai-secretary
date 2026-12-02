@@ -36,4 +36,17 @@ class ScanMetricsTests(unittest.TestCase):
         monitoring._rotate_metrics_if_needed(log, max_bytes=1024, keep=2)
         self.assertTrue(log.with_name('metrics.jsonl.1').exists())
 
+
+    def test_scanner_skips_same_size_mtime_hash_drift(self):
+        from secretary.utils import fingerprint as fp_fn
+        f=Path(self.cfg['watch_dir'])/'b.mp4'; f.write_bytes(b'orig')
+        st=f.stat()
+        real_fp = fp_fn(f, st.st_size, st.st_mtime_ns)
+        db.insert_scanned(self.cfg,f,real_fp,st.st_size,st.st_mtime,'b','2026-01-01')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET file_hash='oldhash' WHERE source_path=?", (str(f.resolve()),))
+        f.write_bytes(b'xxxx')
+        os.utime(f, (st.st_atime, st.st_mtime))
+        sc=scanner.FolderScanner(); got=sc.scan(self.cfg)
+        self.assertEqual(got, [])
 if __name__=='__main__': unittest.main()
