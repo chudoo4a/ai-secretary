@@ -306,6 +306,11 @@ def kv_get(config: dict[str, Any], key: str) -> str | None:
     return row["value"] if row else None
 
 
+def kv_delete(config: dict[str, Any], key: str) -> None:
+    with connect(config) as conn:
+        conn.execute("DELETE FROM kv WHERE key=?", (key,))
+
+
 def worker_status(config: dict[str, Any]) -> dict[str, Any]:
     with connect(config) as conn:
         rows = conn.execute(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -16,7 +17,7 @@ from typing import Any
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
 from secretary.monitoring import log_metrics
-from secretary.pipeline import diarize_meeting, resummarize_meeting
+from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device
 from secretary.scanner import FolderScanner
 from secretary.utils import atomic_write_text
 
@@ -457,7 +458,30 @@ def run_forever() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
-        log_metrics(config, "worker_start", pid=os.getpid())
+        # Safety: if previous CUDA diarization crashed/hung the OS, avoid repeating CUDA automatically.
+        inflight = db.kv_get(config, "diarization_gpu_inflight")
+        if inflight:
+            try:
+                info = json.loads(inflight)
+            except Exception:
+                info = {"raw": inflight}
+            mid = info.get("meeting_id")
+            logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; отключаю авто CUDA diarization для безопасности", info)
+            log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid())
+            if mid:
+                with db.connect(config) as conn:
+                    conn.execute(
+                        "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?",
+                        (f"Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). Автоповтор на CUDA отключён; запустите вручную с diarization_device=cpu."[:5000], now_iso(), int(mid)),
+                    )
+            db.kv_delete(config, "diarization_gpu_inflight")
+            if str(config.get("diarization_device", "auto")).lower() == "auto":
+                # keep runtime safe for this worker process
+                config["diarization_device"] = "cpu"
+        if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda":
+            logger.warning("WSL + diarization_device=cuda: высокий риск полного зависания ОС. Рекомендуется cpu.")
+            log_metrics(config, "diarize_cuda_wsl_risk", pid=os.getpid())
+        log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl())
         while not stop_event.is_set():
             try:
                 heartbeat.state["text"] = "Сканирую папку"

@@ -1684,6 +1684,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "whisper_device": whisper_device,
                     "whisper_compute_type": whisper_compute_type.strip(),
                     "diarization_enabled": bool(diarization_enabled),
+                    "diarization_device": diarization_device,
                     "ollama_url": ollama_url.strip(),
                     "llm_provider": llm_provider,
                     "llm_model": llm_model.strip(),

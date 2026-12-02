@@ -171,6 +171,39 @@ def transcribe(
         return _run_whisper(audio, config, "cpu", "float32")
 
 
+def is_wsl() -> bool:
+    if os.environ.get("WSL_INTEROP") or os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+    except Exception:
+        return False
+
+
+def resolve_diarization_device(config: dict[str, Any]) -> str:
+    requested = str(config.get("diarization_device") or "auto").lower()
+    if requested not in {"auto", "cpu", "cuda"}:
+        requested = "auto"
+    if requested == "cpu":
+        return "cpu"
+    try:
+        import torch
+        cuda_ok = torch.cuda.is_available()
+    except Exception:
+        cuda_ok = False
+    if requested == "cuda":
+        if not cuda_ok:
+            logger.warning("Запрошена CUDA diarization, но CUDA недоступна; использую CPU")
+            return "cpu"
+        return "cuda"
+    # auto: CUDA only outside WSL; WSL GPU/dxg has hard-hang risk
+    if cuda_ok and not is_wsl():
+        return "cuda"
+    if cuda_ok and is_wsl():
+        logger.warning("WSL обнаружен: diarization на CUDA отключена по умолчанию, использую CPU")
+    return "cpu"
+
+
 def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
     from pyannote.audio import Pipeline
     import torch
@@ -178,6 +211,8 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
     token = config.get("hf_token") or ""
     if not token:
         raise RuntimeError("для диаризации нужен HF-токен в настройках")
+    diar_device = resolve_diarization_device(config)
+    log_metrics(config, "diarize_device_resolved", diarization_device=diar_device, requested=config.get("diarization_device", "auto"), wsl=is_wsl(), include_torch=True)
     previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
     os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
     try:
@@ -194,8 +229,14 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
             os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
         else:
             os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
-    if torch.cuda.is_available():
+    if diar_device == "cuda" and torch.cuda.is_available():
+        logger.warning("Diarization использует CUDA (риск hard hang в WSL/driver).")
         pipeline.to(torch.device("cuda"))
+    else:
+        try:
+            pipeline.to(torch.device("cpu"))
+        except Exception:
+            pass
     handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     wav_path = Path(handle.name)
     handle.close()
@@ -956,7 +997,12 @@ def process_meeting(
             diarization_deferred = True
             diarization_enabled = False
         if diarization_enabled:
+            diar_device = resolve_diarization_device(config)
+            inflight_key = "diarization_gpu_inflight"
             try:
+                if diar_device == "cuda":
+                    db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "mode": "inline"}))
+                    log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device, mode="inline")
                 report("Разделение спикеров", 58)
                 logger.info("Разделяю спикеров")
                 turns = diarize(config, audio)
@@ -979,6 +1025,12 @@ def process_meeting(
             except Exception as exc:
                 logger.warning("Диаризация не выполнена: %s", exc)
                 warnings.append(f"Диаризация не выполнена: {exc}")
+            finally:
+                try:
+                    if diar_device == "cuda":
+                        db.kv_delete(config, inflight_key)
+                except Exception:
+                    pass
 
         del audio
         gc.collect()
@@ -1081,6 +1133,8 @@ def diarize_meeting(
     import time as _time
     meeting_id = int(meeting["id"])
     t0 = _time.monotonic()
+    diar_device = resolve_diarization_device(config)
+    inflight_key = "diarization_gpu_inflight"
 
     def report(stage: str, progress: int) -> None:
         if progress_cb is None:
@@ -1091,6 +1145,10 @@ def diarize_meeting(
             logger.exception("Не удалось обновить прогресс diarization #%s", meeting_id)
 
     try:
+        # boot-safety: if CUDA diarization crashes WSL, next start should not auto-repeat CUDA
+        if diar_device == "cuda":
+            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+            log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device)
         current = db.get_meeting(config, meeting_id)
         if current is None or current.get("status") != "done" or int(current.get("needs_diarization") or 0) != 2:
             return
@@ -1202,6 +1260,11 @@ def diarize_meeting(
         with db.connect(config) as conn:
             conn.execute("UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?", (f"Диаризация не выполнена: {exc}"[:5000], db.now_iso(), meeting_id))
     finally:
+        try:
+            if diar_device == "cuda":
+                db.kv_delete(config, inflight_key)
+        except Exception:
+            pass
         try:
             cur = db.get_meeting(config, meeting_id)
             if cur and int(cur.get("needs_diarization") or 0) == 2:

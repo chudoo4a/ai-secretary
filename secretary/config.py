@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
     "whisper_device": "auto",
     "whisper_compute_type": "int8_float16",
     "diarization_enabled": False,
+    "diarization_device": "auto",
     "hf_token": "",
     "ollama_url": "http://127.0.0.1:11434",
     "llm_provider": "ollama",
@@ -174,6 +175,11 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     result["diarization_enabled"] = _as_bool(
         result.get("diarization_enabled"), "diarization_enabled"
     )
+    result["diarization_device"] = _as_text(
+        result.get("diarization_device") or "auto", "diarization_device"
+    ).lower()
+    if result["diarization_device"] not in {"auto", "cpu", "cuda"}:
+        raise ConfigError("«diarization_device» должен быть auto, cpu или cuda")
     result["llm_num_ctx"] = _as_int(result.get("llm_num_ctx"), "llm_num_ctx", 512, 1048576)
     result["llm_timeout_seconds"] = _as_int(
         result.get("llm_timeout_seconds"), "llm_timeout_seconds", 10, 86400
