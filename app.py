@@ -1103,6 +1103,22 @@ def render_speakers(config: dict[str, Any]) -> None:
                 st.success(f"Спикер удалён, файлов удалено: {removed}")
                 st.rerun()
 
+            st.subheader("Объединение")
+            merge_targets = [s2 for s2 in speakers if int(s2["id"]) != sid and not str(s2.get("full_name") or "").strip().lower().startswith("новый спикер")]
+            if not merge_targets:
+                st.caption("Нет спикеров с вручную указанным ФИО для объединения.")
+            else:
+                opts = {int(s2["id"]): f"{s2['full_name']}" + (f" · {s2.get('project')}" if s2.get('project') else "") for s2 in merge_targets}
+                target_id = st.selectbox("Объединить с существующим спикером", options=list(opts.keys()), format_func=lambda x: opts.get(int(x), str(x)), key=f"merge_target_{sid}")
+                st.caption("Образцы голоса будут перенесены в выбранный профиль, текущий спикер будет удалён.")
+                if st.button("Объединить спикеров", key=f"merge_btn_{sid}", type="secondary"):
+                    try:
+                        res = db.merge_speakers(config, sid, int(target_id))
+                        st.success(f"Объединено: перенесено образцов {res['moved_samples']} в «{res['target_name']}»")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
             st.subheader("Образцы голоса")
             uploads = st.file_uploader(
                 "Добавить образцы (wav/mp3/m4a/ogg/flac/webm)",

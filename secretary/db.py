@@ -1191,6 +1191,59 @@ def delete_speaker_sample(config: dict[str, Any], sample_id: int) -> str | None:
         return str(row["file_path"])
 
 
+def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speaker_id: int) -> dict[str, Any]:
+    """Move samples from source speaker into target speaker and delete source.
+
+    Target must have manually set FIO (not auto-created "Новый спикер...").
+    """
+    if int(source_speaker_id) == int(target_speaker_id):
+        raise ValueError("Нельзя объединить спикера с самим собой")
+    src = get_speaker(config, int(source_speaker_id))
+    tgt = get_speaker(config, int(target_speaker_id))
+    if src is None or tgt is None:
+        raise ValueError("Спикер не найден")
+    tgt_name = str(tgt.get("full_name") or "").strip()
+    if not tgt_name or tgt_name.lower().startswith("новый спикер"):
+        raise ValueError("Целевой спикер должен иметь вручную указанное ФИО")
+    moved_samples = 0
+    with connect(config) as conn:
+        src_samples = conn.execute(
+            "SELECT id, file_path FROM speaker_samples WHERE speaker_id=? ORDER BY id",
+            (int(source_speaker_id),),
+        ).fetchall()
+        for row in src_samples:
+            old_path = str(row["file_path"] or "")
+            old = Path(old_path)
+            new_path = old_path
+            if old.exists():
+                samples_dir = speaker_samples_dir(config)
+                new_name = f"speaker_{int(target_speaker_id)}_{old.name}"
+                # avoid collisions
+                candidate = samples_dir / new_name
+                if candidate.exists() and candidate.resolve() != old.resolve():
+                    stem, suffix = candidate.stem, candidate.suffix
+                    candidate = samples_dir / f"{stem}_{int(row['id'])}{suffix}"
+                if candidate.resolve() != old.resolve():
+                    candidate.parent.mkdir(parents=True, exist_ok=True)
+                    old.replace(candidate)
+                    secure_chmod(candidate, 0o600)
+                    new_path = str(candidate)
+            conn.execute(
+                "UPDATE speaker_samples SET speaker_id=?, file_path=? WHERE id=?",
+                (int(target_speaker_id), new_path, int(row["id"])),
+            )
+            moved_samples += 1
+        conn.execute("DELETE FROM speaker_samples WHERE speaker_id=?", (int(source_speaker_id),))
+        conn.execute("DELETE FROM speakers WHERE id=?", (int(source_speaker_id),))
+        conn.execute("UPDATE speakers SET updated_at=? WHERE id=?", (now_iso(), int(target_speaker_id)))
+    return {
+        "source_id": int(source_speaker_id),
+        "target_id": int(target_speaker_id),
+        "moved_samples": moved_samples,
+        "target_name": tgt_name,
+    }
+
+
 def list_chat_messages(config: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
     with connect(config) as conn:
         rows = conn.execute(
