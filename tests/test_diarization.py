@@ -83,3 +83,25 @@ class DiarizationTests(unittest.TestCase):
         self.assertEqual(m["status"], "done")
         self.assertEqual(int(m["needs_diarization"]), 1)
         self.assertIn("Диаризация отложена", m.get("error") or "")
+
+    def test_resolve_diarization_device_wsl_blocks_cuda(self):
+        cfg = dict(self.cfg)
+        cfg["diarization_device"] = "cuda"
+        fake_torch = mock.Mock()
+        fake_torch.cuda.is_available.return_value = True
+        with mock.patch.object(pipeline, "is_wsl", return_value=True):
+            with mock.patch.dict("sys.modules", {"torch": fake_torch}):
+                self.assertEqual(pipeline.resolve_diarization_device(cfg), "cpu")
+        cfg["diarization_allow_cuda_wsl"] = True
+        with mock.patch.object(pipeline, "is_wsl", return_value=True):
+            with mock.patch.dict("sys.modules", {"torch": fake_torch}):
+                self.assertEqual(pipeline.resolve_diarization_device(cfg), "cuda")
+
+    def test_resolve_diarization_device_blocked_by_kv(self):
+        cfg = dict(self.cfg)
+        cfg["diarization_device"] = "auto"
+        db.kv_set(cfg, "diarization_cuda_blocked", "1")
+        fake_torch = mock.Mock(); fake_torch.cuda.is_available.return_value = True
+        with mock.patch.object(pipeline, "is_wsl", return_value=False):
+            with mock.patch.dict("sys.modules", {"torch": fake_torch}):
+                self.assertEqual(pipeline.resolve_diarization_device(cfg), "cpu")

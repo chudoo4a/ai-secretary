@@ -141,30 +141,78 @@ def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], que
 
 def _is_cuda_related_error(text: str) -> bool:
     t = (text or "").lower()
-    needles = ["cuda", "cublas", "cudnn", "gpu", "dxg", "nvml", "out of memory", "oom", "device-side", "hip", "driver"]
+    needles = ["cuda", "cublas", "cudnn", "gpu", "dxg", "nvml", "out of memory", "oom", "device-side", "hip", "driver", "hang"]
     return any(n in t for n in needles)
+
+
+def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> dict[str, Any]:
+    """Persisted safety: after inflight CUDA diarization or WSL hard-hang risk, block CUDA."""
+    inflight_raw = db.kv_get(config, "diarization_gpu_inflight")
+    info: dict[str, Any] | None = None
+    if inflight_raw:
+        try:
+            info = json.loads(inflight_raw)
+        except Exception:
+            info = {"raw": inflight_raw}
+        mid = info.get("meeting_id")
+        logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
+        log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source)
+        # Persist safety override across config reloads.
+        db.kv_set(config, "diarization_cuda_blocked", now_iso())
+        db.kv_delete(config, "diarization_gpu_inflight")
+        msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
+        with db.connect(config) as conn:
+            if mid is not None:
+                try:
+                    conn.execute(
+                        "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?",
+                        (msg[:5000], now_iso(), int(mid)),
+                    )
+                except Exception:
+                    pass
+            # Quarantine any stale running diarization flags.
+            conn.execute(
+                "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                (msg[:5000], now_iso()),
+            )
+    if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda":
+        logger.warning("WSL + diarization_device=cuda: высокий риск полного зависания ОС. Принудительно использую CPU.")
+        log_metrics(config, "diarize_cuda_wsl_risk", pid=os.getpid(), source=source)
+    return {"inflight": info, "cuda_blocked": bool(db.kv_get(config, "diarization_cuda_blocked"))}
 
 
 def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any], task: str, err: str, reason: str) -> bool:
     meeting_id = int(meeting["id"])
-    if task != "process":
-        return False
     attempts = int(meeting.get("processing_attempts") or 1)
     cpu_fallback = int(meeting.get("cpu_fallback") or 0)
     max_attempts = int(config.get("process_max_attempts", 2) or 2)
     if cpu_fallback or attempts >= max_attempts:
         return False
-    # Only fallback for likely GPU/driver/hang failures.
-    if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
-        return False
-    with db.connect(config) as conn:
-        conn.execute(
-            "UPDATE meetings SET status='queued', error=?, last_error_type=?, cpu_fallback=1, needs_diarization=0, needs_resummary=0, updated_at=? WHERE id=?",
-            (f"Авто-повтор на CPU после ошибки: {err}"[:5000], reason[:120], now_iso(), meeting_id),
-        )
-    log_metrics(config, "cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
-    logger.warning("Встреча #%s переведена в очередь с CPU fallback (%s): %s", meeting_id, reason, err)
-    return True
+    if task == "process":
+        if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
+            return False
+        with db.connect(config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='queued', error=?, last_error_type=?, cpu_fallback=1, needs_diarization=0, needs_resummary=0, updated_at=? WHERE id=?",
+                (f"Авто-повтор на CPU после ошибки: {err}"[:5000], reason[:120], now_iso(), meeting_id),
+            )
+        log_metrics(config, "cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
+        logger.warning("Встреча #%s переведена в очередь с CPU fallback (%s): %s", meeting_id, reason, err)
+        return True
+    if task == "diarize":
+        # Never auto-retry CUDA diarization after hang/crash/CUDA-related error; block CUDA and require CPU.
+        if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
+            return False
+        db.kv_set(config, "diarization_cuda_blocked", now_iso())
+        with db.connect(config) as conn:
+            conn.execute(
+                "UPDATE meetings SET needs_diarization=1, needs_resummary=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                (f"Диаризация будет повторена на CPU после ошибки: {err}"[:5000], now_iso(), meeting_id),
+            )
+        log_metrics(config, "diarize_cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
+        logger.warning("Встреча #%s: diarization переведена на CPU fallback (%s): %s", meeting_id, reason, err)
+        return True
+    return False
 
 
 def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:
@@ -278,6 +326,7 @@ def process_queue(
     processed = 0
     while not (stop_event and stop_event.is_set()):
         config = load_config()
+        apply_diarization_safety(config, source="process_queue")
         meeting = db.claim_next_queued(config)
         if meeting is None:
             break
@@ -312,6 +361,7 @@ def process_queue(
         processed += 1
     while not (stop_event and stop_event.is_set()):
         config = load_config()
+        apply_diarization_safety(config, source="process_queue")
         meeting = db.claim_resummary(config)
         if meeting is None:
             break
@@ -343,6 +393,7 @@ def process_queue(
         processed += 1
     while not (stop_event and stop_event.is_set()):
         config = load_config()
+        apply_diarization_safety(config, source="process_queue")
         meeting = db.claim_diarization(config)
         if meeting is None:
             break
@@ -392,6 +443,7 @@ def run_once() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        apply_diarization_safety(config, source="run_once")
         scanner = FolderScanner()
         found = scanner.scan(config)
         db.kv_set(config, "last_scan", now_iso())
@@ -458,30 +510,8 @@ def run_forever() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
-        # Safety: if previous CUDA diarization crashed/hung the OS, avoid repeating CUDA automatically.
-        inflight = db.kv_get(config, "diarization_gpu_inflight")
-        if inflight:
-            try:
-                info = json.loads(inflight)
-            except Exception:
-                info = {"raw": inflight}
-            mid = info.get("meeting_id")
-            logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; отключаю авто CUDA diarization для безопасности", info)
-            log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid())
-            if mid:
-                with db.connect(config) as conn:
-                    conn.execute(
-                        "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?",
-                        (f"Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). Автоповтор на CUDA отключён; запустите вручную с diarization_device=cpu."[:5000], now_iso(), int(mid)),
-                    )
-            db.kv_delete(config, "diarization_gpu_inflight")
-            if str(config.get("diarization_device", "auto")).lower() == "auto":
-                # keep runtime safe for this worker process
-                config["diarization_device"] = "cpu"
-        if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda":
-            logger.warning("WSL + diarization_device=cuda: высокий риск полного зависания ОС. Рекомендуется cpu.")
-            log_metrics(config, "diarize_cuda_wsl_risk", pid=os.getpid())
-        log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl())
+        apply_diarization_safety(config, source="worker_start")
+        log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl(), cuda_blocked=bool(db.kv_get(config, "diarization_cuda_blocked")))
         while not stop_event.is_set():
             try:
                 heartbeat.state["text"] = "Сканирую папку"

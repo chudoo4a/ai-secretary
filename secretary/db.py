@@ -492,11 +492,24 @@ def recover_processing(config: dict[str, Any]) -> int:
             "WHERE needs_resummary=2 AND status='done'",
             (now_iso(),),
         )
-        conn.execute(
-            "UPDATE meetings SET needs_diarization=1, updated_at=? "
-            "WHERE needs_diarization=2 AND status='done'",
-            (now_iso(),),
-        )
+        # Safety: if GPU diarization was inflight or CUDA is blocked, do not auto-requeue.
+        inflight = None
+        row = conn.execute("SELECT value FROM kv WHERE key='diarization_gpu_inflight'").fetchone()
+        if row:
+            inflight = row[0]
+        blocked = conn.execute("SELECT 1 FROM kv WHERE key='diarization_cuda_blocked'").fetchone() is not None
+        if inflight or blocked:
+            conn.execute(
+                "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
+                "WHERE needs_diarization=2 AND status='done'",
+                ("Диаризация CUDA заблокирована после предыдущего сбоя/hang; запустите вручную на CPU.", now_iso()),
+            )
+        else:
+            conn.execute(
+                "UPDATE meetings SET needs_diarization=1, updated_at=? "
+                "WHERE needs_diarization=2 AND status='done'",
+                (now_iso(),),
+            )
         return int(cursor.rowcount)
 
 

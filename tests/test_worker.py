@@ -109,3 +109,20 @@ class WorkerTests(unittest.TestCase):
              mock.patch.object(worker, "acquire_lock", return_value=None):
             code = worker.run_once()
         self.assertEqual(code, 1)
+
+    def test_diarization_gpu_inflight_blocks_cuda(self):
+        db.kv_set(self.config, "diarization_gpu_inflight", '{"meeting_id":1}')
+        worker.apply_diarization_safety(self.config, source="test")
+        self.assertTrue(db.kv_get(self.config, "diarization_cuda_blocked"))
+        self.assertIsNone(db.kv_get(self.config, "diarization_gpu_inflight"))
+
+    def test_recover_processing_quarantines_diarization_when_blocked(self):
+        src = Path(self.config["watch_dir"]) / "a.wav"; src.write_bytes(b"x")
+        st=src.stat(); mid=db.insert_scanned(self.config,src,'fp',st.st_size,st.st_mtime,'a','2026-01-01')
+        with db.connect(self.config) as conn:
+            conn.execute("UPDATE meetings SET status='done', needs_diarization=2, updated_at=? WHERE id=?", (db.now_iso(), mid))
+        db.kv_set(self.config, "diarization_cuda_blocked", "1")
+        db.recover_processing(self.config)
+        m=db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 0)
+        self.assertIn("CUDA", m.get("error") or "")

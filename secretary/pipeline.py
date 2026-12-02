@@ -180,10 +180,20 @@ def is_wsl() -> bool:
         return False
 
 
-def resolve_diarization_device(config: dict[str, Any]) -> str:
+def diarization_safety_blocked(config: dict[str, Any]) -> bool:
+    try:
+        from . import db
+        return bool(db.kv_get(config, "diarization_cuda_blocked"))
+    except Exception:
+        return False
+
+
+def resolve_diarization_device(config: dict[str, Any], *, allow_wsl_cuda: bool = False) -> str:
     requested = str(config.get("diarization_device") or "auto").lower()
     if requested not in {"auto", "cpu", "cuda"}:
         requested = "auto"
+    blocked = diarization_safety_blocked(config)
+    wsl = is_wsl()
     if requested == "cpu":
         return "cpu"
     try:
@@ -191,15 +201,21 @@ def resolve_diarization_device(config: dict[str, Any]) -> str:
         cuda_ok = torch.cuda.is_available()
     except Exception:
         cuda_ok = False
+    if blocked and requested in {"auto", "cuda"}:
+        logger.warning("Diarization CUDA заблокирована safety-флагом после предыдущего сбоя/hang; использую CPU")
+        return "cpu"
     if requested == "cuda":
         if not cuda_ok:
             logger.warning("Запрошена CUDA diarization, но CUDA недоступна; использую CPU")
             return "cpu"
+        if wsl and not allow_wsl_cuda and str(config.get("diarization_allow_cuda_wsl") or "").lower() not in {"1","true","yes","on"}:
+            logger.error("CUDA diarization в WSL запрещена по умолчанию из-за риска hard hang dxg/GPU; использую CPU")
+            return "cpu"
         return "cuda"
     # auto: CUDA only outside WSL; WSL GPU/dxg has hard-hang risk
-    if cuda_ok and not is_wsl():
+    if cuda_ok and not wsl:
         return "cuda"
-    if cuda_ok and is_wsl():
+    if cuda_ok and wsl:
         logger.warning("WSL обнаружен: diarization на CUDA отключена по умолчанию, использую CPU")
     return "cpu"
 

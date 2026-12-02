@@ -1473,6 +1473,17 @@ def render_settings(config: dict[str, Any]) -> None:
             value=bool(config.get("diarization_enabled")),
             help="Включает определение голосовых сегментов SPEAKER_00/01/... Требует pyannote, torch, HF-токен и доступ к модели.",
         )
+        diarization_device = st.selectbox(
+            "Устройство diarization",
+            ["auto", "cpu", "cuda"],
+            index=["auto","cpu","cuda"].index(str(config.get("diarization_device","auto")).lower()) if str(config.get("diarization_device","auto")).lower() in ["auto","cpu","cuda"] else 0,
+            help="auto: CPU в WSL (безопасно), CUDA вне WSL при наличии GPU. CUDA в WSL по умолчанию блокируется из-за риска hard hang dxg/GPU.",
+        )
+        diarization_allow_cuda_wsl = st.checkbox(
+            "Разрешить CUDA diarization в WSL (опасно)",
+            value=bool(config.get("diarization_allow_cuda_wsl", False)),
+            help="Опасный режим. Может полностью зависнуть WSL/ОС. Включайте только для отладки на свой риск.",
+        )
         hf_token_set = bool(config.get("hf_token"))
         hf_token = st.text_input(
             "Новый HF-токен для pyannote",
@@ -1685,6 +1696,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "whisper_compute_type": whisper_compute_type.strip(),
                     "diarization_enabled": bool(diarization_enabled),
                     "diarization_device": diarization_device,
+                    "diarization_allow_cuda_wsl": bool(diarization_allow_cuda_wsl),
                     "ollama_url": ollama_url.strip(),
                     "llm_provider": llm_provider,
                     "llm_model": llm_model.strip(),
