@@ -138,15 +138,47 @@ def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], que
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
 
 
+def _is_cuda_related_error(text: str) -> bool:
+    t = (text or "").lower()
+    needles = ["cuda", "cublas", "cudnn", "gpu", "dxg", "nvml", "out of memory", "oom", "device-side", "hip", "driver"]
+    return any(n in t for n in needles)
+
+
+def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any], task: str, err: str, reason: str) -> bool:
+    meeting_id = int(meeting["id"])
+    if task != "process":
+        return False
+    attempts = int(meeting.get("processing_attempts") or 1)
+    cpu_fallback = int(meeting.get("cpu_fallback") or 0)
+    max_attempts = int(config.get("process_max_attempts", 2) or 2)
+    if cpu_fallback or attempts >= max_attempts:
+        return False
+    # Only fallback for likely GPU/driver/hang failures.
+    if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
+        return False
+    with db.connect(config) as conn:
+        conn.execute(
+            "UPDATE meetings SET status='queued', error=?, last_error_type=?, cpu_fallback=1, needs_diarization=0, needs_resummary=0, updated_at=? WHERE id=?",
+            (f"Авто-повтор на CPU после ошибки: {err}"[:5000], reason[:120], now_iso(), meeting_id),
+        )
+    log_metrics(config, "cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
+    logger.warning("Встреча #%s переведена в очередь с CPU fallback (%s): %s", meeting_id, reason, err)
+    return True
+
+
 def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:
     timeout = int(config.get("process_timeout_seconds", 7200))
+    stage_timeout = int(config.get("process_stage_timeout_seconds", 900))
     name = meeting["file_name"]
     meeting_id = int(meeting["id"])
     ctx = mp.get_context("spawn")
     queue = ctx.Queue()
     proc = ctx.Process(target=_meeting_process_target, args=(config, meeting, queue), daemon=False)
     proc.start()
-    last_progress = time.monotonic()
+    started = time.monotonic()
+    last_progress = started
+    last_stage = "start"
+    last_pct = 0
     try:
         task = meeting.get("_task")
         while True:
@@ -159,10 +191,13 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 if kind == "progress":
                     _, stage, progress, mid = msg
                     last_progress = time.monotonic()
+                    last_stage = str(stage)
+                    last_pct = int(progress)
                     _set_progress(config, heartbeat, f"{stage}: {name}", progress, mid)
                 elif kind == "error":
                     err = str(msg[1])[:500]
                     logger.error("Ошибка подпроцесса обработки #%s: %s", meeting_id, err)
+                    log_metrics(config, "subprocess_reported_error", meeting_id=meeting_id, task=task, error=err, stage=last_stage, progress=last_pct)
                     if task == "diarize":
                         db.kv_set(config, "worker_last_error", str(err)[:500])
                         with db.connect(config) as conn:
@@ -171,7 +206,8 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                                 (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
                             )
                     else:
-                        db.fail_meeting(config, meeting_id, err)
+                        if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
+                            db.fail_meeting(config, meeting_id, err, "subprocess_error")
                     return
                 elif kind == "done":
                     proc.join(timeout=30)
@@ -180,8 +216,9 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 proc.join(timeout=5)
                 if proc.exitcode == 0:
                     return
-                err = f"Подпроцесс обработки завершился аварийно (exit {proc.exitcode})"
+                err = f"Подпроцесс обработки завершился аварийно (exit {proc.exitcode}, stage={last_stage}, progress={last_pct}%)"
                 logger.error("#%s %s", meeting_id, err)
+                log_metrics(config, "subprocess_crash", meeting_id=meeting_id, task=task, exitcode=proc.exitcode, stage=last_stage, progress=last_pct)
                 if task == "diarize":
                     db.kv_set(config, "worker_last_error", str(err)[:500])
                     with db.connect(config) as conn:
@@ -190,16 +227,27 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                             (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
                         )
                 else:
-                    db.fail_meeting(config, meeting_id, err)
+                    if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
+                        db.fail_meeting(config, meeting_id, err, "subprocess_crash")
                 return
-            if time.monotonic() - last_progress > timeout:
-                logger.error("Таймаут обработки #%s (%ss), завершаю подпроцесс", meeting_id, timeout)
+            now = time.monotonic()
+            no_progress = now - last_progress
+            wall = now - started
+            hard_timeout = max(timeout, int(config.get("process_hard_timeout_seconds", timeout) or timeout))
+            if no_progress > stage_timeout or wall > hard_timeout:
+                reason = "timeout_no_progress" if no_progress > stage_timeout else "timeout_wall"
+                err = f"Таймаут обработки ({reason}, {int(no_progress)}s без прогресса, {int(wall)}s всего, stage={last_stage}, {last_pct}%)."
+                logger.error("Таймаут обработки #%s: %s", meeting_id, err)
+                log_metrics(config, "hang_suspected", meeting_id=meeting_id, task=task, reason=reason, no_progress_s=round(no_progress,1), wall_s=round(wall,1), stage=last_stage, progress=last_pct, pid=proc.pid)
+                try:
+                    log_metrics(config, "subprocess_last_seen", meeting_id=meeting_id, task=task, pid=proc.pid, include_torch=False)
+                except Exception:
+                    pass
                 proc.terminate()
                 proc.join(timeout=10)
                 if proc.is_alive():
                     proc.kill()
                     proc.join(timeout=5)
-                err = f"Таймаут обработки ({timeout} сек). Файл слишком сложный или обработка зависла."
                 if task == "diarize":
                     with db.connect(config) as conn:
                         conn.execute(
@@ -207,7 +255,8 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                             (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
                         )
                 else:
-                    db.fail_meeting(config, meeting_id, err)
+                    if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
+                        db.fail_meeting(config, meeting_id, err, "timeout")
                 return
     finally:
         try:
@@ -247,6 +296,11 @@ def process_queue(
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Готово: {name}", 100, int(meeting["id"]))
             log_metrics(config, "meeting_done", meeting_id=int(meeting["id"]), task="process", file=name, seconds=dt)
+        elif done and done.get("status") == "queued" and int(done.get("cpu_fallback") or 0) == 1:
+            err = (done or {}).get("error") or "повтор на CPU"
+            _set_progress(config, heartbeat, f"Повтор на CPU: {name}", 100, int(meeting["id"]))
+            db.kv_set(config, "worker_last_error", str(err)[:500])
+            log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="process", file=name, seconds=dt, error=str(err)[:500])
         else:
             err = (done or {}).get("error") or "ошибка обработки"
             _set_progress(config, heartbeat, f"Ошибка: {name}", 100, int(meeting["id"]))

@@ -149,15 +149,19 @@ def _run_whisper(
 
 
 def transcribe(
-    config: dict[str, Any], audio: Any
+    config: dict[str, Any], audio: Any, force_cpu: bool = False
 ) -> tuple[list[dict[str, Any]], str, str]:
     device = str(config.get("whisper_device", "auto"))
     compute_type = str(config.get("whisper_compute_type", "auto"))
+    if force_cpu or device == "cpu":
+        try:
+            return _run_whisper(audio, config, "cpu", "int8")
+        except Exception:
+            gc.collect()
+            return _run_whisper(audio, config, "cpu", "float32")
     try:
         return _run_whisper(audio, config, device, compute_type)
     except Exception as exc:
-        if device == "cpu":
-            raise
         logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
         gc.collect()
     try:
@@ -847,6 +851,10 @@ def process_meeting(
                 seg["end"] = end
                 segments.append(seg)
 
+        force_cpu = bool(int((meeting or {}).get("cpu_fallback") or 0))
+        if force_cpu:
+            logger.warning("Встреча #%s: принудительный CPU fallback для Whisper", meeting_id)
+            log_metrics(config, "process_cpu_fallback", meeting_id=meeting_id, reason="cpu_fallback_flag")
         if transcribe_mocked or total_chunks == 1:
             # compatibility/simple path: keeps existing behavior and test mocks working
             for idx in range(total_chunks):
@@ -856,19 +864,24 @@ def process_meeting(
                 chunk_label = f"{idx + 1}/{total_chunks}"
                 p_base = 20 + int(45 * idx / max(total_chunks, 1))
                 report(f"Распознавание речи: часть {chunk_label}", p_base)
+                log_metrics(config, "transcribe_chunk_start", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, force_cpu=force_cpu, include_torch=True)
                 chunk_audio = audio[start_sample:end_sample]
-                part_segments, language, used_device = transcribe(config, chunk_audio)
+                try:
+                    part_segments, language, used_device = transcribe(config, chunk_audio, force_cpu=force_cpu)
+                except TypeError:
+                    part_segments, language, used_device = transcribe(config, chunk_audio)
                 del chunk_audio
                 gc.collect()
+                log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
                 _append_part_segments(part_segments, offset, idx)
         else:
-            device = str(config.get("whisper_device", "auto"))
+            device = "cpu" if force_cpu else str(config.get("whisper_device", "auto"))
             compute_type = str(config.get("whisper_compute_type", "auto"))
             whisper_model = None
             used_device = device
             try:
                 try:
-                    whisper_model = _load_whisper_model(config, device, compute_type)
+                    whisper_model = _load_whisper_model(config, device, "int8" if force_cpu else compute_type)
                     used_device = device
                 except Exception as exc:
                     if device == "cpu":
@@ -893,6 +906,7 @@ def process_meeting(
                     chunk_label = f"{idx + 1}/{total_chunks}"
                     p_base = 20 + int(45 * idx / max(total_chunks, 1))
                     report(f"Распознавание речи: часть {chunk_label}", p_base)
+                    log_metrics(config, "transcribe_chunk_start", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, offset_sec=round(offset,2), backend=used_device, force_cpu=force_cpu, include_torch=True)
                     logger.info(
                         "Распознаю часть %s (%s-%s, overlap=%ss)",
                         chunk_label,
@@ -920,6 +934,7 @@ def process_meeting(
                             raise
                     del chunk_audio
                     gc.collect()
+                    log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
                     _append_part_segments(part_segments, offset, idx)
             finally:
                 if whisper_model is not None:

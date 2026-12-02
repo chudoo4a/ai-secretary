@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     error TEXT,
     needs_resummary INTEGER NOT NULL DEFAULT 0,
     needs_diarization INTEGER NOT NULL DEFAULT 0,
+    processing_attempts INTEGER NOT NULL DEFAULT 0,
+    last_error_type TEXT NOT NULL DEFAULT '',
+    cpu_fallback INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -171,7 +174,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -218,6 +221,14 @@ MIGRATIONS: list[tuple[int, str]] = [
         """
         ALTER TABLE meetings ADD COLUMN speaker_names_manual TEXT NOT NULL DEFAULT '{}';
         UPDATE meetings SET speaker_names_manual=COALESCE(NULLIF(speaker_names, ''), '{}') WHERE speaker_names IS NOT NULL AND speaker_names <> '' AND speaker_names <> '{}';
+        """,
+    ),
+    (
+        10,
+        """
+        ALTER TABLE meetings ADD COLUMN processing_attempts INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE meetings ADD COLUMN last_error_type TEXT NOT NULL DEFAULT '';
+        ALTER TABLE meetings ADD COLUMN cpu_fallback INTEGER NOT NULL DEFAULT 0;
         """,
     ),
 ]
@@ -417,14 +428,17 @@ def claim_next_queued(config: dict[str, Any]) -> dict[str, Any] | None:
         if row is None:
             conn.commit()
             return None
+        now = now_iso()
         conn.execute(
-            "UPDATE meetings SET status='processing', error=NULL, started_at=?, updated_at=? "
+            "UPDATE meetings SET status='processing', error=NULL, started_at=?, updated_at=?, "
+            "processing_attempts=COALESCE(processing_attempts,0)+1 "
             "WHERE id=?",
-            (now_iso(), now_iso(), row["id"]),
+            (now, now, row["id"]),
         )
         conn.commit()
         result = dict(row)
         result["status"] = "processing"
+        result["processing_attempts"] = int(row["processing_attempts"] or 0) + 1
         return result
     finally:
         conn.close()
@@ -619,12 +633,12 @@ def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str) -> boo
         return cursor.rowcount > 0
 
 
-def fail_meeting(config: dict[str, Any], meeting_id: int, error: str) -> bool:
+def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type: str = "") -> bool:
     with connect(config) as conn:
         cursor = conn.execute(
-            "UPDATE meetings SET status='error', error=?, finished_at=?, "
+            "UPDATE meetings SET status='error', error=?, last_error_type=?, finished_at=?, "
             "needs_resummary=0, needs_diarization=0, updated_at=? WHERE id=? AND status='processing'",
-            (error[:5000], now_iso(), now_iso(), meeting_id),
+            (error[:5000], (error_type or "")[:120], now_iso(), now_iso(), meeting_id),
         )
         return cursor.rowcount > 0
 

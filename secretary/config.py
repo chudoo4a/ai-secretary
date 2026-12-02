@@ -49,6 +49,9 @@ DEFAULTS: dict[str, Any] = {
     "worker_poll_seconds": 10,
     "file_stability_seconds": 20,
     "process_timeout_seconds": 7200,
+    "process_stage_timeout_seconds": 900,
+    "process_hard_timeout_seconds": 7200,
+    "process_max_attempts": 2,
     "diarization_max_seconds": 1800,
     "project_rules": [],
     "extensions": [
@@ -193,6 +196,15 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     )
     result["process_timeout_seconds"] = _as_int(
         result.get("process_timeout_seconds"), "process_timeout_seconds", 60, 86400
+    )
+    result["process_stage_timeout_seconds"] = _as_int(
+        result.get("process_stage_timeout_seconds"), "process_stage_timeout_seconds", 60, 86400
+    )
+    result["process_hard_timeout_seconds"] = _as_int(
+        result.get("process_hard_timeout_seconds"), "process_hard_timeout_seconds", 60, 86400
+    )
+    result["process_max_attempts"] = _as_int(
+        result.get("process_max_attempts"), "process_max_attempts", 1, 5
     )
     result["diarization_max_seconds"] = _as_int(
         result.get("diarization_max_seconds"), "diarization_max_seconds", 60, 86400
