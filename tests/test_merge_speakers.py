@@ -45,5 +45,18 @@ class MergeSpeakerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             db.merge_speakers(self.cfg, src, tgt)
 
+    def test_merge_propagates_names_to_meetings(self) -> None:
+        target = db.create_speaker(self.cfg, "Target Name", "")
+        source = db.create_speaker(self.cfg, "Source Name", "")
+        with db.connect(self.cfg) as conn:
+            conn.execute("INSERT INTO meetings(file_name,source_path,file_size,file_mtime,status,created_at,updated_at,speaker_names,speaker_names_manual,participants,participants_llm,source_fingerprint) VALUES('f','/tmp/f',1,1,'done',datetime('now'),datetime('now'),?,?,?,?,?)",
+                         ('{"S1":"Source Name"}','{"S1":"Source Name"}','["Source Name","X"]','["Source Name"]','fp-test'))
+        db.merge_speakers(self.cfg, source, target)
+        with db.connect(self.cfg) as conn:
+            r = conn.execute("SELECT speaker_names,speaker_names_manual,participants,participants_llm FROM meetings").fetchone()
+        import json
+        self.assertEqual(json.loads(r["speaker_names"])["S1"], "Target Name")
+        self.assertEqual(json.loads(r["participants"])[0], "Target Name")
+
 if __name__ == "__main__":
     unittest.main()

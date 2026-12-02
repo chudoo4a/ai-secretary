@@ -47,6 +47,13 @@ class Heartbeat:
         self.stop_event.set()
         self.thread.join(timeout=5)
 
+    def reload_config(self) -> dict[str, Any]:
+        try:
+            self.config = load_config()
+        except Exception:
+            logger.exception("Не удалось перечитать config в Heartbeat")
+        return self.config
+
     def _beat(self) -> None:
         try:
             db.kv_set(self.config, "worker_heartbeat", now_iso())
@@ -60,6 +67,9 @@ class Heartbeat:
 
     def _run(self) -> None:
         while not self.stop_event.wait(5):
+            # Refresh config periodically so long-running worker sees updated settings.
+            if int(time.time()) % 60 < 6:
+                self.reload_config()
             self._beat()
 
 

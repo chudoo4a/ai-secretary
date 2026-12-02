@@ -1236,8 +1236,53 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
             )
             moved_samples += 1
         conn.execute("DELETE FROM speaker_samples WHERE speaker_id=?", (int(source_speaker_id),))
+        src_name = str(src.get("full_name") or "").strip()
         conn.execute("DELETE FROM speakers WHERE id=?", (int(source_speaker_id),))
         conn.execute("UPDATE speakers SET updated_at=? WHERE id=?", (now_iso(), int(target_speaker_id)))
+        # Propagate display-name mapping in meetings JSON fields.
+        if src_name and src_name != tgt_name:
+            rows = conn.execute("SELECT id, speaker_names, speaker_names_manual, participants, participants_llm FROM meetings").fetchall()
+            for r in rows:
+                changed = False
+                def _replace_map(raw):
+                    nonlocal changed
+                    try:
+                        obj = json.loads(raw or "{}")
+                    except Exception:
+                        return raw
+                    if not isinstance(obj, dict):
+                        return raw
+                    new_obj = {}
+                    for k,v in obj.items():
+                        vs = str(v or "").strip()
+                        if vs == src_name:
+                            new_obj[k] = tgt_name; changed = True
+                        else:
+                            new_obj[k] = v
+                    return json.dumps(new_obj, ensure_ascii=False)
+                def _replace_list(raw):
+                    nonlocal changed
+                    try:
+                        arr = json.loads(raw or "[]")
+                    except Exception:
+                        return raw
+                    if not isinstance(arr, list):
+                        return raw
+                    out=[]; seen=set()
+                    for v in arr:
+                        vs=str(v or "").strip()
+                        if vs == src_name:
+                            vs=tgt_name; changed=True
+                        if vs and vs not in seen:
+                            seen.add(vs); out.append(vs)
+                    return json.dumps(out, ensure_ascii=False)
+                sn=_replace_map(r["speaker_names"])
+                snm=_replace_map(r["speaker_names_manual"])
+                p=_replace_list(r["participants"])
+                pl=_replace_list(r["participants_llm"])
+                if changed:
+                    conn.execute("UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
+                                 (sn,snm,p,pl,now_iso(), int(r["id"])))
     return {
         "source_id": int(source_speaker_id),
         "target_id": int(target_speaker_id),

@@ -209,6 +209,23 @@ def metrics_log_path(config: dict[str, Any]) -> Path:
     return root / "metrics.jsonl"
 
 
+def _rotate_metrics_if_needed(path: Path, max_bytes: int = 10 * 1024 * 1024, keep: int = 3) -> None:
+    try:
+        if not path.exists() or path.stat().st_size < max_bytes:
+            return
+        for i in range(keep, 0, -1):
+            src = path.with_name(f"{path.name}.{i}")
+            dst = path.with_name(f"{path.name}.{i+1}")
+            if src.exists():
+                if i == keep:
+                    src.unlink(missing_ok=True)
+                else:
+                    src.replace(dst)
+        path.replace(path.with_name(f"{path.name}.1"))
+    except Exception:
+        logger.exception("Не удалось ротировать metrics.jsonl")
+
+
 def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, Any]:
     rec = collect_metrics(
         pid=fields.pop("pid", None),
@@ -219,6 +236,7 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
     rec.update(fields)
     try:
         path = metrics_log_path(config)
+        _rotate_metrics_if_needed(path)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
