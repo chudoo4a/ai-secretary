@@ -32,11 +32,13 @@ SYSTEM_PROMPT = (
     "Ты — аналитический секретарь по деловым встречам. Отвечай по-русски. "
     "Опирайся только на расшифровку/заметки; не выдумывай факты, имена, даты и решения. "
     "Если чего-то нет в материале, явно пиши \"не указано\" или оставляй пустым. "
-    "Сохраняй конкретику: кто, что, когда, почему, какой риск/эффект."
+    "Сохраняй конкретику: кто, что, когда, почему, какой риск/эффект. "
+    "Используй имена спикеров/участников из контекста, если они указаны."
 )
 
 MAP_PROMPT = (
     "Проанализируй фрагмент расшифровки деловой встречи. Извлеки только подтверждённые факты.\n"
+    "Учитывай контекст встречи и имена спикеров, если они даны.\n"
     "Формат — markdown-списки, без вступления:\n"
     "- Темы: конкретная тема и суть обсуждения.\n"
     "- Решения: что решено, кем/когда, если указано.\n"
@@ -56,6 +58,7 @@ FINAL_PROMPT = (
     '"участники": ["имя/роль, если известно"], '
     '"открытые_вопросы": ["вопрос — кто должен ответить/следующий шаг"]}\n'
     "Требования: не выдумывай; не теряй важные задачи/сроки/имена; объединяй дубли; "
+    "используй имена спикеров/участников из контекста встречи, не заменяй их на «Спикер N», если имя известно; "
     "если данных нет, верни пустую строку или пустой массив. Ответ только JSON."
 )
 
@@ -629,20 +632,39 @@ def summarize_segments(
     config: dict[str, Any],
     segments: list[dict[str, Any]],
     speaker_names: dict[str, str] | None = None,
+    meeting_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     transcript = build_transcript_text(segments, speaker_names)
     if not transcript.strip():
         raise RuntimeError("расшифровка пуста")
+    meta_lines = []
+    if meeting_meta:
+        for k, label in (("title", "Название"), ("meeting_date", "Дата"), ("project", "Проект")):
+            v = str(meeting_meta.get(k) or "").strip()
+            if v:
+                meta_lines.append(f"- {label}: {v}")
+        try:
+            parts = json.loads(meeting_meta.get("participants") or "[]")
+        except Exception:
+            parts = []
+        parts = [str(p).strip() for p in parts if str(p).strip()]
+        if parts:
+            meta_lines.append("- Участники из карточки: " + ", ".join(parts[:30]))
+    mapping = speaker_names or {}
+    if mapping:
+        meta_lines.append("- Распознанные спикеры: " + ", ".join(f"{k}={v}" for k, v in list(mapping.items())[:30]))
+    meta_block = "\n".join(meta_lines)
     context_chars = int(config.get("llm_num_ctx", 16384)) * 2
-    part_limit = max(2000, context_chars - len(MAP_PROMPT) - 2000)
+    base_overhead = len(MAP_PROMPT) + len(meta_block) + 2200
+    part_limit = max(2000, context_chars - base_overhead)
     requested = int(config.get("summary_chunk_chars", 16000))
-    parts = split_text(transcript, min(requested, part_limit))
-    if len(parts) == 1:
-        notes = parts[0]
+    parts_chunks = split_text(transcript, min(requested, part_limit))
+    if len(parts_chunks) == 1:
+        notes = parts_chunks[0]
     else:
         collected: list[str] = []
-        for index, part in enumerate(parts, start=1):
-            logger.info("Конспект: фрагмент %s из %s", index, len(parts))
+        for index, part in enumerate(parts_chunks, start=1):
+            logger.info("Конспект: фрагмент %s из %s", index, len(parts_chunks))
             collected.append(
                 llm.ollama_chat(
                     config,
@@ -650,13 +672,13 @@ def summarize_segments(
                         {"role": "system", "content": SYSTEM_PROMPT},
                         {
                             "role": "user",
-                            "content": f"{MAP_PROMPT}\n\nФрагмент {index}:\n{part}",
+                            "content": f"{MAP_PROMPT}\n\nКонтекст встречи:\n{meta_block or '- не указан'}\n\nФрагмент {index}:\n{part}",
                         },
                     ],
                 )
             )
         notes = "\n\n".join(collected)
-    notes_limit = max(2000, context_chars - len(FINAL_PROMPT) - 2000)
+    notes_limit = max(2000, context_chars - len(FINAL_PROMPT) - len(meta_block) - 2200)
     if len(notes) > notes_limit:
         logger.warning(
             "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели",
@@ -668,7 +690,7 @@ def summarize_segments(
         config,
         [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"{FINAL_PROMPT}\n\nКонспекты фрагментов:\n{notes}"},
+            {"role": "user", "content": f"{FINAL_PROMPT}\n\nКонтекст встречи:\n{meta_block or '- не указан'}\n\nКонспекты фрагментов:\n{notes}"},
         ],
         json_mode=True,
         keep_alive="0s",
@@ -978,10 +1000,15 @@ def process_meeting(
         try:
             report("Формирование конспекта", 85)
             logger.info("Формирую конспект моделью %s", config["llm_model"])
-            summary = summarize_segments(config, segments, {})
+            curm = db.get_meeting(config, meeting_id) or meeting
+            try:
+                speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
+            except Exception:
+                speaker_names_map = {}
+            summary = summarize_segments(config, segments, speaker_names_map, curm)
             participants = merge_participants_with_speakers(
                 summary.get("participants", []),
-                db.get_meeting(config, meeting_id) or meeting,
+                curm,
                 segments,
             )
             summary["participants"] = participants
@@ -1177,10 +1204,15 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
         if not segments:
             raise RuntimeError("нет сохранённой расшифровки")
         speaker_names = json.loads(meeting.get("speaker_names") or "{}")
-        summary = summarize_segments(config, segments, {})
+        curm = db.get_meeting(config, meeting_id) or meeting
+        try:
+            speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
+        except Exception:
+            speaker_names_map = {}
+        summary = summarize_segments(config, segments, speaker_names_map, curm)
         participants = merge_participants_with_speakers(
             summary.get("participants", []),
-            db.get_meeting(config, meeting_id) or meeting,
+            curm,
             segments,
         )
         summary["participants"] = participants
