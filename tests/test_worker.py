@@ -76,7 +76,7 @@ class WorkerTests(unittest.TestCase):
              mock.patch.object(worker, "resummarize_meeting", side_effect=lambda c, m: calls.append(("r", m["id"]))):
             count = worker.process_queue(self.config, None)
         self.assertEqual(count, 3)
-        self.assertEqual(calls, [("p", 1), ("r", 2), ("diarize", 3)])
+        self.assertEqual(calls, [("process", 1), ("r", 2), ("diarize", 3)])
 
     def test_run_once_scans_and_processes(self) -> None:
         with mock.patch.object(worker, "ROOT", self.root), \

@@ -201,10 +201,11 @@ def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any],
     if task == "process":
         if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
             return False
+        tok = str(meeting.get("processing_token") or "")
         with db.connect(config) as conn:
             conn.execute(
-                "UPDATE meetings SET status='queued', error=?, last_error_type=?, cpu_fallback=1, needs_diarization=0, needs_resummary=0, updated_at=? WHERE id=?",
-                (f"Авто-повтор на CPU после ошибки: {err}"[:5000], reason[:120], now_iso(), meeting_id),
+                "UPDATE meetings SET status='queued', error=?, last_error_type=?, cpu_fallback=1, needs_diarization=0, needs_resummary=0, processing_token='', updated_at=? WHERE id=? AND (processing_token=? OR processing_token='')",
+                (f"Авто-повтор на CPU после ошибки: {err}"[:5000], reason[:120], now_iso(), meeting_id, tok),
             )
         log_metrics(config, "cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
         logger.warning("Встреча #%s переведена в очередь с CPU fallback (%s): %s", meeting_id, reason, err)
@@ -214,11 +215,12 @@ def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any],
         if reason not in {"timeout", "hang", "crash"} and not _is_cuda_related_error(err):
             return False
         db.kv_set(config, "diarization_cuda_blocked", now_iso())
+        tok = str(meeting.get("diarization_token") or "")
         with db.connect(config) as conn:
             # Clear claim flag even if it is still 2; keep meeting in done state.
             conn.execute(
-                "UPDATE meetings SET needs_diarization=1, error=?, updated_at=? WHERE id=? AND status='done'",
-                (f"Диаризация будет повторена на CPU после ошибки: {err}"[:5000], now_iso(), meeting_id),
+                "UPDATE meetings SET needs_diarization=1, diarization_token='', error=?, updated_at=? WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+                (f"Диаризация будет повторена на CPU после ошибки: {err}"[:5000], now_iso(), meeting_id, tok),
             )
         log_metrics(config, "diarize_cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
         logger.warning("Встреча #%s: diarization переведена на CPU fallback (%s): %s", meeting_id, reason, err)
@@ -263,12 +265,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
                             with db.connect(config) as conn:
                                 conn.execute(
-                                    "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                                    (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                                    "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+                                    (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
                                 )
                     else:
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
-                            db.fail_meeting(config, meeting_id, err, "subprocess_error")
+                            db.fail_meeting(config, meeting_id, err, "subprocess_error", task_token=str(meeting.get('processing_token') or '') or None)
                     return
                 elif kind == "done":
                     proc.join(timeout=30)
@@ -314,12 +316,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         with db.connect(config) as conn:
                             conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
                             )
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
-                        db.fail_meeting(config, meeting_id, err, "timeout")
+                        db.fail_meeting(config, meeting_id, err, "timeout", task_token=str(meeting.get('processing_token') or '') or None)
                 return
     finally:
         try:
@@ -349,13 +351,16 @@ def process_queue(
             heartbeat.state["text"] = f"Обработка: {name}"
             heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Взял в обработку #%s %s", meeting["id"], name)
-        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="process", file=name, size=meeting.get("file_size"), duration_sec=meeting.get("duration_sec"))
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="process", file=name, size=meeting.get("file_size"), duration_sec=meeting.get("duration_sec"), token=str(meeting.get("processing_token") or "")[:8])
         _set_progress(config, heartbeat, f"Подготовка: {name}", 1, int(meeting["id"]))
         t0 = time.monotonic()
-        process_meeting_with_timeout(config, meeting, heartbeat)
+        process_meeting_with_timeout(config, {**meeting, "_task": "process"}, heartbeat)
         dt = round(time.monotonic() - t0, 2)
         done = db.get_meeting(config, int(meeting["id"]))
-        if done and done.get("status") == "done":
+        tok = str(meeting.get("processing_token") or "")
+        if tok and done and str(done.get("processing_token") or "") not in ("", tok):
+            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="process", token=tok[:8])
+        elif done and done.get("status") == "done":
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Готово: {name}", 100, int(meeting["id"]))
@@ -384,7 +389,7 @@ def process_queue(
             heartbeat.state["text"] = f"Конспект: {name}"
             heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Пересобираю конспект #%s", meeting["id"])
-        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="resummary", file=name)
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="resummary", file=name, token=str(meeting.get("resummary_token") or "")[:8])
         _set_progress(config, heartbeat, f"Пересборка конспекта: {name}", 50, int(meeting["id"]))
         t0=time.monotonic()
         try:
@@ -415,7 +420,7 @@ def process_queue(
         if heartbeat is not None:
             heartbeat.state["meeting_id"] = int(meeting["id"])
         logger.info("Диаризация #%s %s", meeting["id"], name)
-        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="diarize", file=name, duration_sec=meeting.get("duration_sec"))
+        log_metrics(config, "meeting_claimed", meeting_id=int(meeting["id"]), task="diarize", file=name, duration_sec=meeting.get("duration_sec"), token=str(meeting.get("diarization_token") or "")[:8])
         _set_progress(config, heartbeat, f"Подготовка диаризации: {name}", 1, int(meeting["id"]))
         t0=time.monotonic()
         process_meeting_with_timeout(config, {**meeting, "_task": "diarize"}, heartbeat)
@@ -437,11 +442,12 @@ def process_queue(
         # safety: clear stuck claim=2, but if CUDA was involved, prefer CPU requeue
         try:
             cur = db.get_meeting(config, int(meeting["id"]))
-            if cur and int(cur.get("needs_diarization") or 0) == 2:
+            tok = str(meeting.get("diarization_token") or "")
+            if cur and int(cur.get("needs_diarization") or 0) == 2 and (not tok or str(cur.get("diarization_token") or "") in ("", tok)):
                 if not _maybe_requeue_cpu_fallback(config, meeting, "diarize", str(cur.get("error") or "диаризация зависла"), "hang"):
                     with db.connect(config) as conn:
-                        conn.execute("UPDATE meetings SET needs_diarization=0, error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2",
-                                     ("Диаризация не завершилась корректно", db.now_iso(), int(meeting["id"])))
+                        conn.execute("UPDATE meetings SET needs_diarization=0, diarization_token='', error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2 AND (diarization_token=? OR diarization_token='')",
+                                     ("Диаризация не завершилась корректно", db.now_iso(), int(meeting["id"]), tok))
         except Exception:
             pass
         if heartbeat is not None:

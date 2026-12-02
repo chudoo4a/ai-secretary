@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import json
 import re
+import secrets
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     processing_attempts INTEGER NOT NULL DEFAULT 0,
     last_error_type TEXT NOT NULL DEFAULT '',
     cpu_fallback INTEGER NOT NULL DEFAULT 0,
+    processing_token TEXT NOT NULL DEFAULT '',
+    resummary_token TEXT NOT NULL DEFAULT '',
+    diarization_token TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -178,7 +182,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
 """
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -247,6 +251,14 @@ MIGRATIONS: list[tuple[int, str]] = [
         UPDATE reports SET updated_at=created_at WHERE updated_at IS NULL OR updated_at='';
         """,
     ),
+    (
+        12,
+        """
+        ALTER TABLE meetings ADD COLUMN processing_token TEXT NOT NULL DEFAULT '';
+        ALTER TABLE meetings ADD COLUMN resummary_token TEXT NOT NULL DEFAULT '';
+        ALTER TABLE meetings ADD COLUMN diarization_token TEXT NOT NULL DEFAULT '';
+        """,
+    ),
 ]
 _INITIALIZED: set[str] = set()
 
@@ -305,6 +317,26 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 def _rows(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
+
+
+def _task_token_col(task: str) -> str:
+    if task == "diarize":
+        return "diarization_token"
+    if task == "resummary":
+        return "resummary_token"
+    return "processing_token"
+
+
+def task_token_matches(config: dict[str, Any], meeting_id: int, task: str, token: str | None) -> bool:
+    if not token:
+        return True  # backward compat for manual/internal calls
+    col = _task_token_col(task)
+    with connect(config) as conn:
+        row = conn.execute(f"SELECT {col} AS tok FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+    if row is None:
+        return False
+    cur = str(row["tok"] or "")
+    return (not cur) or cur == str(token)
 
 
 def kv_set(config: dict[str, Any], key: str, value: str) -> None:
@@ -450,16 +482,18 @@ def claim_next_queued(config: dict[str, Any]) -> dict[str, Any] | None:
             conn.commit()
             return None
         now = now_iso()
+        token = secrets.token_hex(16)
         conn.execute(
             "UPDATE meetings SET status='processing', error=NULL, started_at=?, updated_at=?, "
-            "processing_attempts=COALESCE(processing_attempts,0)+1 "
+            "processing_attempts=COALESCE(processing_attempts,0)+1, processing_token=? "
             "WHERE id=?",
-            (now, now, row["id"]),
+            (now, now, token, row["id"]),
         )
         conn.commit()
         result = dict(row)
         result["status"] = "processing"
         result["processing_attempts"] = int(row["processing_attempts"] or 0) + 1
+        result["processing_token"] = token
         return result
     finally:
         conn.close()
@@ -476,23 +510,30 @@ def claim_resummary(config: dict[str, Any]) -> dict[str, Any] | None:
         if row is None:
             conn.commit()
             return None
+        token = secrets.token_hex(16)
         conn.execute(
-            "UPDATE meetings SET needs_resummary=2, error=NULL, updated_at=? WHERE id=?",
-            (now_iso(), row["id"]),
+            "UPDATE meetings SET needs_resummary=2, error=NULL, updated_at=?, resummary_token=? WHERE id=?",
+            (now_iso(), token, row["id"]),
         )
         conn.commit()
         result = dict(row)
         result["needs_resummary"] = 2
+        result["resummary_token"] = token
         return result
     finally:
         conn.close()
 
 
-def finish_resummary(config: dict[str, Any], meeting_id: int) -> None:
+def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> None:
     with connect(config) as conn:
+        where = "id=?"
+        vals: list[Any] = [now_iso(), meeting_id]
+        if task_token:
+            where += " AND (resummary_token=? OR resummary_token='')"
+            vals.append(task_token)
         conn.execute(
-            "UPDATE meetings SET needs_resummary=0, updated_at=? WHERE id=?",
-            (now_iso(), meeting_id),
+            f"UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE {where}",
+            tuple(vals),
         )
 
 
@@ -500,11 +541,11 @@ def recover_processing(config: dict[str, Any]) -> int:
     with connect(config) as conn:
         cursor = conn.execute(
             "UPDATE meetings SET status='queued', error='Обработка была прервана, запущена заново', "
-            "updated_at=? WHERE status='processing'",
+            "processing_token='', updated_at=? WHERE status='processing'",
             (now_iso(),),
         )
         conn.execute(
-            "UPDATE meetings SET needs_resummary=1, updated_at=? "
+            "UPDATE meetings SET needs_resummary=1, resummary_token='', updated_at=? "
             "WHERE needs_resummary=2 AND status='done'",
             (now_iso(),),
         )
@@ -516,13 +557,13 @@ def recover_processing(config: dict[str, Any]) -> int:
         blocked = conn.execute("SELECT 1 FROM kv WHERE key='diarization_cuda_blocked'").fetchone() is not None
         if inflight or blocked:
             conn.execute(
-                "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
+                "UPDATE meetings SET needs_diarization=0, diarization_token='', error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
                 "WHERE needs_diarization=2 AND status='done'",
                 ("Диаризация CUDA заблокирована после предыдущего сбоя/hang; запустите вручную на CPU.", now_iso()),
             )
         else:
             conn.execute(
-                "UPDATE meetings SET needs_diarization=1, updated_at=? "
+                "UPDATE meetings SET needs_diarization=1, diarization_token='', updated_at=? "
                 "WHERE needs_diarization=2 AND status='done'",
                 (now_iso(),),
             )
@@ -543,8 +584,19 @@ def replace_meeting_artifacts(
     needs_resummary: int | None = None,
     error: str | None = None,
     clear_error: bool = False,
-) -> None:
+    task_token: str | None = None,
+    task: str = "process",
+) -> bool:
     with connect(config) as conn:
+        where = "id=?"
+        vals_guard: list[Any] = [meeting_id]
+        if task_token:
+            col = _task_token_col(task)
+            where += f" AND ({col}=? OR {col}='')"
+            vals_guard.append(task_token)
+        row = conn.execute(f"SELECT id FROM meetings WHERE {where}", tuple(vals_guard)).fetchone()
+        if row is None:
+            return False
         conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
         conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
         conn.executemany(
@@ -584,14 +636,24 @@ def replace_meeting_artifacts(
             sets.append("language=?"); vals.append(language)
         if needs_diarization is not None:
             sets.append("needs_diarization=?"); vals.append(int(needs_diarization))
+            if int(needs_diarization) != 2:
+                sets.append("diarization_token=?"); vals.append("")
         if needs_resummary is not None:
             sets.append("needs_resummary=?"); vals.append(int(needs_resummary))
+            if int(needs_resummary) != 2:
+                sets.append("resummary_token=?"); vals.append("")
         if clear_error:
             sets.append("error=NULL")
         elif error is not None:
             sets.append("error=?"); vals.append(str(error)[:5000])
         vals.append(meeting_id)
-        conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE id=?", vals)
+        where_upd = "id=?"
+        if task_token:
+            col = _task_token_col(task)
+            where_upd += f" AND ({col}=? OR {col}='')"
+            vals.append(task_token)
+        cur = conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE {where_upd}", vals)
+        return cur.rowcount > 0
 
 
 def save_transcription(
@@ -646,33 +708,48 @@ def finish_meeting(
     meeting_id: int,
     markdown_path: str,
     error: str | None = None,
+    task_token: str | None = None,
 ) -> bool:
     with connect(config) as conn:
+        where = "id=? AND status IN ('processing', 'done')"
+        vals: list[Any] = [markdown_path, error, now_iso(), now_iso(), meeting_id]
+        if task_token:
+            where += " AND (processing_token=? OR processing_token='')"
+            vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='done', markdown_path=?, error=?, finished_at=?, "
-            "needs_resummary=0, force_process=0, updated_at=? WHERE id=? "
-            "AND status IN ('processing', 'done')",
-            (markdown_path, error, now_iso(), now_iso(), meeting_id),
+            "needs_resummary=0, force_process=0, processing_token='', updated_at=? WHERE " + where,
+            tuple(vals),
         )
         return cursor.rowcount > 0
 
 
-def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str) -> bool:
+def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_token: str | None = None) -> bool:
     with connect(config) as conn:
+        where = "id=? AND status='processing'"
+        vals: list[Any] = [message, now_iso(), now_iso(), meeting_id]
+        if task_token:
+            where += " AND (processing_token=? OR processing_token='')"
+            vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='duplicate', error=?, finished_at=?, "
-            "needs_resummary=0, updated_at=? WHERE id=? AND status='processing'",
-            (message, now_iso(), now_iso(), meeting_id),
+            "needs_resummary=0, processing_token='', updated_at=? WHERE " + where,
+            tuple(vals),
         )
         return cursor.rowcount > 0
 
 
-def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type: str = "") -> bool:
+def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type: str = "", task_token: str | None = None) -> bool:
     with connect(config) as conn:
+        where = "id=? AND status='processing'"
+        vals: list[Any] = [error[:5000], (error_type or "")[:120], now_iso(), now_iso(), meeting_id]
+        if task_token:
+            where += " AND (processing_token=? OR processing_token='')"
+            vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='error', error=?, last_error_type=?, finished_at=?, "
-            "needs_resummary=0, needs_diarization=0, updated_at=? WHERE id=? AND status='processing'",
-            (error[:5000], (error_type or "")[:120], now_iso(), now_iso(), meeting_id),
+            "needs_resummary=0, needs_diarization=0, processing_token='', updated_at=? WHERE " + where,
+            tuple(vals),
         )
         return cursor.rowcount > 0
 
@@ -737,13 +814,15 @@ def claim_diarization(config: dict[str, Any]) -> dict[str, Any] | None:
         if row is None:
             conn.commit()
             return None
+        token = secrets.token_hex(16)
         conn.execute(
-            "UPDATE meetings SET needs_diarization=2, error=NULL, updated_at=? WHERE id=?",
-            (now_iso(), row["id"]),
+            "UPDATE meetings SET needs_diarization=2, error=NULL, updated_at=?, diarization_token=? WHERE id=?",
+            (now_iso(), token, row["id"]),
         )
         conn.commit()
         result = dict(row)
         result["needs_diarization"] = 2
+        result["diarization_token"] = token
         return result
     finally:
         conn.close()

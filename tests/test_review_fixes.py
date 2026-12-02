@@ -74,5 +74,32 @@ class ReviewFixTests(unittest.TestCase):
         m=db.get_meeting(self.cfg, mid)
         self.assertEqual(m["status"], "error")
 
+    def test_stale_processing_token_cannot_finish(self):
+        src=Path(self.cfg["watch_dir"])/"t.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpt',st.st_size,st.st_mtime,'t','2026-01-01')
+        m=db.claim_next_queued(self.cfg)
+        self.assertTrue(m and m.get('processing_token'))
+        # simulate requeue/reclaim by another worker
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='queued', processing_token='' WHERE id=?", (mid,))
+        m2=db.claim_next_queued(self.cfg)
+        self.assertNotEqual(m['processing_token'], m2['processing_token'])
+        ok=db.finish_meeting(self.cfg, mid, str(Path(self.cfg['reports_dir'])/'x.md'), None, task_token=m['processing_token'])
+        self.assertFalse(ok)
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertEqual(cur['status'], 'processing')
+
+    def test_stale_processing_token_cannot_fail(self):
+        src=Path(self.cfg["watch_dir"])/"t2.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpt2',st.st_size,st.st_mtime,'t2','2026-01-01')
+        m=db.claim_next_queued(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='queued', processing_token='' WHERE id=?", (mid,))
+        m2=db.claim_next_queued(self.cfg)
+        ok=db.fail_meeting(self.cfg, mid, 'old', 'old', task_token=m['processing_token'])
+        self.assertFalse(ok)
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertEqual(cur['status'], 'processing')
+
 if __name__ == "__main__":
     unittest.main()

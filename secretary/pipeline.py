@@ -887,6 +887,7 @@ def process_meeting(
                     config,
                     meeting_id,
                     f"Копия уже обработанной встречи #{duplicate['id']}",
+                    task_token=str(meeting.get("processing_token") or "") or None,
                 )
                 return
         db.update_file_info(config, meeting_id, file_hash)
@@ -1094,7 +1095,7 @@ def process_meeting(
             _add_embeddings(config, chunks)
         except Exception:
             logger.exception("Не удалось посчитать эмбеддинги встречи #%s", meeting_id)
-        db.replace_meeting_artifacts(config, meeting_id, segments, chunks, transcript, speaker_names=speaker_names)
+        db.replace_meeting_artifacts(config, meeting_id, segments, chunks, transcript, speaker_names=speaker_names, task_token=str(meeting.get("processing_token") or "") or None, task="process")
         segments = db.get_segments(config, meeting_id)
         summary_error = None
         try:
@@ -1145,6 +1146,7 @@ def process_meeting(
             meeting_id,
             markdown_path,
             "; ".join(warnings) if warnings else None,
+            task_token=str(meeting.get("processing_token") or "") or None,
         )
         if diarization_deferred:
             queued = db.set_needs_diarization(config, meeting_id)
@@ -1155,7 +1157,7 @@ def process_meeting(
     except Exception as exc:
         logger.exception("Ошибка обработки встречи #%s", meeting_id)
         try:
-            db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}", "pipeline_error")
+            db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}", "pipeline_error", task_token=str(meeting.get("processing_token") or "") or None)
         except Exception:
             pass
         raise
@@ -1271,6 +1273,8 @@ def diarize_meeting(
             needs_diarization=0,
             error=keep_err,
             clear_error=keep_err is None,
+            task_token=str(meeting.get("diarization_token") or "") or None,
+            task="diarize",
         )
         # Also merge speaker names into participants when not manually edited.
         try:
@@ -1373,6 +1377,6 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
         try:
             current = db.get_meeting(config, meeting_id)
             if current is not None and int(current.get("needs_resummary") or 0) == 2:
-                db.finish_resummary(config, meeting_id)
+                db.finish_resummary(config, meeting_id, task_token=str(meeting.get("resummary_token") or "") or None)
         except Exception:
             logger.exception("Не удалось снять флаг пересборки #%s", meeting_id)
