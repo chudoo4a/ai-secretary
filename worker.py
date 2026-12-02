@@ -205,8 +205,9 @@ def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any],
             return False
         db.kv_set(config, "diarization_cuda_blocked", now_iso())
         with db.connect(config) as conn:
+            # Clear claim flag even if it is still 2; keep meeting in done state.
             conn.execute(
-                "UPDATE meetings SET needs_diarization=1, needs_resummary=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                "UPDATE meetings SET needs_diarization=1, error=?, updated_at=? WHERE id=? AND status='done'",
                 (f"Диаризация будет повторена на CPU после ошибки: {err}"[:5000], now_iso(), meeting_id),
             )
         log_metrics(config, "diarize_cpu_fallback_requeue", meeting_id=meeting_id, task=task, reason=reason, attempts=attempts, error=str(err)[:500])
@@ -249,11 +250,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     log_metrics(config, "subprocess_reported_error", meeting_id=meeting_id, task=task, error=err, stage=last_stage, progress=last_pct)
                     if task == "diarize":
                         db.kv_set(config, "worker_last_error", str(err)[:500])
-                        with db.connect(config) as conn:
-                            conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
-                            )
+                        if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
+                            with db.connect(config) as conn:
+                                conn.execute(
+                                    "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                                    (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                                )
                     else:
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
                             db.fail_meeting(config, meeting_id, err, "subprocess_error")
@@ -270,11 +272,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 log_metrics(config, "subprocess_crash", meeting_id=meeting_id, task=task, exitcode=proc.exitcode, stage=last_stage, progress=last_pct)
                 if task == "diarize":
                     db.kv_set(config, "worker_last_error", str(err)[:500])
-                    with db.connect(config) as conn:
-                        conn.execute(
-                            "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                            (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
-                        )
+                    if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
+                        with db.connect(config) as conn:
+                            conn.execute(
+                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                            )
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
                         db.fail_meeting(config, meeting_id, err, "subprocess_crash")
@@ -298,11 +301,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     proc.kill()
                     proc.join(timeout=5)
                 if task == "diarize":
-                    with db.connect(config) as conn:
-                        conn.execute(
-                            "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                            (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
-                        )
+                    if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
+                        with db.connect(config) as conn:
+                            conn.execute(
+                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
+                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                            )
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         db.fail_meeting(config, meeting_id, err, "timeout")
@@ -407,7 +411,11 @@ def process_queue(
         process_meeting_with_timeout(config, {**meeting, "_task": "diarize"}, heartbeat)
         dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
-        if done and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
+        # if fallback requeued, needs_diarization==1 and error contains CPU retry
+        if done and int(done.get("needs_diarization") or 0) == 1 and "CPU" in str(done.get("error") or ""):
+            db.kv_set(config, "worker_last_error", str(done.get("error") or "")[:500])
+            log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=str(done.get("error") or "")[:500])
+        elif done and int(done.get("needs_diarization") or 0) == 0 and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Диаризация готова: {name}", 100, int(meeting["id"]))
@@ -416,6 +424,16 @@ def process_queue(
             err = str((done or {}).get("error") or "диаризация не выполнена")[:500]
             db.kv_set(config, "worker_last_error", err)
             log_metrics(config, "meeting_failed", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=err)
+        # safety: clear stuck claim=2, but if CUDA was involved, prefer CPU requeue
+        try:
+            cur = db.get_meeting(config, int(meeting["id"]))
+            if cur and int(cur.get("needs_diarization") or 0) == 2:
+                if not _maybe_requeue_cpu_fallback(config, meeting, "diarize", str(cur.get("error") or "диаризация зависла"), "hang"):
+                    with db.connect(config) as conn:
+                        conn.execute("UPDATE meetings SET needs_diarization=0, error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2",
+                                     ("Диаризация не завершилась корректно", db.now_iso(), int(meeting["id"])))
+        except Exception:
+            pass
         if heartbeat is not None:
             heartbeat.state["meeting_id"] = None
         processed += 1

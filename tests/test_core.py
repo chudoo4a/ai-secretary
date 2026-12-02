@@ -417,7 +417,8 @@ class CoreTests(unittest.TestCase):
         meeting = db.claim_next_queued(self.config)
         src = Path(meeting["source_path"])
         src.write_bytes(b"changed-content")
-        pipeline.process_meeting(self.config, meeting)
+        with self.assertRaises(RuntimeError):
+            pipeline.process_meeting(self.config, meeting)
         result = db.get_meeting(self.config, meeting_id)
         self.assertEqual(result["status"], "error")
         self.assertIn("отличается от зарегистрированной версии", result["error"] or "")

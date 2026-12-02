@@ -1029,8 +1029,8 @@ def process_meeting(
             diar_device = resolve_diarization_device(config)
             inflight_key = "diarization_gpu_inflight"
             try:
-                if diar_device == "cuda":
-                    db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "mode": "inline"}))
+                if diar_device == "cuda" or (is_wsl() and str(config.get("diarization_device","auto")).lower() == "cuda"):
+                    db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "mode": "inline", "device": diar_device}))
                     log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device, mode="inline")
                 report("Разделение спикеров", 58)
                 logger.info("Разделяю спикеров")
@@ -1056,7 +1056,7 @@ def process_meeting(
                 warnings.append(f"Диаризация не выполнена: {exc}")
             finally:
                 try:
-                    if diar_device == "cuda":
+                    if diar_device == "cuda" or is_wsl():
                         db.kv_delete(config, inflight_key)
                 except Exception:
                     pass
@@ -1151,7 +1151,11 @@ def process_meeting(
         logger.info("Готово: %s (устройство %s)", source.name, used_device)
     except Exception as exc:
         logger.exception("Ошибка обработки встречи #%s", meeting_id)
-        db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}")
+        try:
+            db.fail_meeting(config, meeting_id, f"{type(exc).__name__}: {exc}", "pipeline_error")
+        except Exception:
+            pass
+        raise
 
 
 def diarize_meeting(
@@ -1175,8 +1179,8 @@ def diarize_meeting(
 
     try:
         # boot-safety: if CUDA diarization crashes WSL, next start should not auto-repeat CUDA
-        if diar_device == "cuda":
-            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+        if diar_device == "cuda" or (is_wsl() and str(config.get("diarization_device","auto")).lower() == "cuda"):
+            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "device": diar_device}))
             log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device)
         current = db.get_meeting(config, meeting_id)
         if current is None or current.get("status") != "done" or int(current.get("needs_diarization") or 0) != 2:
@@ -1281,8 +1285,9 @@ def diarize_meeting(
         write_markdown(config, meeting_id, status_override="done")
         # Refresh summary so it reflects speaker labels.
         try:
-            if not db.set_needs_resummary(config, meeting_id):
-                logger.warning("Не удалось поставить пересборку конспекта после диаризации #%s", meeting_id)
+            cur = db.get_meeting(config, meeting_id) or {}
+            if int(cur.get("needs_resummary") or 0) == 0:
+                db.set_needs_resummary(config, meeting_id)
         except Exception:
             logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
         log_metrics(config, "diarize_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), include_torch=True)
@@ -1290,20 +1295,14 @@ def diarize_meeting(
     except Exception as exc:
         logger.exception("Ошибка диаризации встречи #%s", meeting_id)
         log_metrics(config, "diarize_error", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), error=str(exc)[:500], include_torch=True)
-        with db.connect(config) as conn:
-            conn.execute("UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?", (f"Диаризация не выполнена: {exc}"[:5000], db.now_iso(), meeting_id))
+        raise
     finally:
         try:
-            if diar_device == "cuda":
+            if diar_device == "cuda" or is_wsl():
                 db.kv_delete(config, inflight_key)
         except Exception:
             pass
-        try:
-            cur = db.get_meeting(config, meeting_id)
-            if cur and int(cur.get("needs_diarization") or 0) == 2:
-                db.finish_diarization(config, meeting_id)
-        except Exception:
-            pass
+        # On unexpected path, do not force-clear; worker decides.
 
 
 def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:

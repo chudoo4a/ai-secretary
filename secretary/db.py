@@ -672,9 +672,11 @@ def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str) -> Non
 def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
     with connect(config) as conn:
         row = conn.execute(
-            "SELECT status, needs_resummary FROM meetings WHERE id=?", (meeting_id,)
+            "SELECT status, needs_resummary, needs_diarization FROM meetings WHERE id=?", (meeting_id,)
         ).fetchone()
         if row is None:
+            return False
+        if int(row["needs_resummary"] or 0) != 0 or int(row["needs_diarization"] or 0) != 0:
             return False
         clear_hash = 1 if row["status"] == "duplicate" else 0
         force_process = 1 if row["status"] == "duplicate" else 0
@@ -682,7 +684,7 @@ def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
             "UPDATE meetings SET status='queued', error=NULL, needs_resummary=0, needs_diarization=0, force_process=?, "
             "file_hash=CASE WHEN ? THEN NULL ELSE file_hash END, "
             "started_at=NULL, finished_at=NULL, updated_at=? "
-            "WHERE id=? AND status IN ('done','error','duplicate') AND needs_resummary=0 AND needs_diarization IN (0,1)",
+            "WHERE id=? AND status IN ('done','error','duplicate') AND needs_resummary=0 AND needs_diarization=0",
             (force_process, clear_hash, now_iso(), meeting_id),
         )
         return cursor.rowcount > 0

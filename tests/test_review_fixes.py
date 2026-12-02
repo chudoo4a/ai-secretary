@@ -1,0 +1,78 @@
+import json, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from secretary import db, config as cfg_mod, pipeline
+import worker
+
+class ReviewFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.cfg = dict(cfg_mod.DEFAULTS)
+        self.cfg.update({
+            "db_path": str(root/"s.db"),
+            "watch_dir": str(root/"inbox"),
+            "library_dir": str(root/"lib"),
+            "reports_dir": str(root/"rep"),
+            "models_dir": str(root/"models"),
+            "process_timeout_seconds": 60,
+            "process_stage_timeout_seconds": 60,
+        })
+        for k in ["watch_dir","library_dir","reports_dir","models_dir"]:
+            Path(self.cfg[k]).mkdir(parents=True, exist_ok=True)
+        db.init_db(self.cfg)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_done(self, name="a.wav"):
+        src=Path(self.cfg["watch_dir"])/name; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fp'+name,st.st_size,st.st_mtime,name,'2026-01-01')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='done', updated_at=? WHERE id=?", (db.now_iso(), mid))
+        return mid
+
+    def test_config_backup_redacts_llm_api_key(self):
+        old = dict(self.cfg)
+        old["llm_api_key"] = "secret"
+        p = Path(self.tmp.name)/"config.json"
+        p.write_text(json.dumps(old), encoding="utf-8")
+        backup = p.with_name("config.json.bak")
+        # simulate save logic by calling save-like path? easier: patch CONFIG_PATH
+        with mock.patch.object(cfg_mod, "CONFIG_PATH", p):
+            cfg_mod.save_config({"llm_api_key": "newsecret", "watch_dir": self.cfg["watch_dir"], "library_dir": self.cfg["library_dir"], "reports_dir": self.cfg["reports_dir"], "models_dir": self.cfg["models_dir"], "db_path": self.cfg["db_path"]})
+        b = json.loads(backup.read_text(encoding="utf-8"))
+        self.assertEqual(b.get("llm_api_key"), "")
+
+    def test_set_retry_rejects_when_diarization_pending(self):
+        mid=self._make_done()
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='error', needs_diarization=1 WHERE id=?", (mid,))
+        self.assertFalse(db.set_retry(self.cfg, mid))
+        m=db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(m["needs_diarization"]), 1)
+
+    def test_diarize_fallback_preserves_needs_resummary(self):
+        mid=self._make_done()
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_diarization=2, needs_resummary=1 WHERE id=?", (mid,))
+        meeting=db.get_meeting(self.cfg, mid)
+        meeting["_task"]="diarize"
+        ok = worker._maybe_requeue_cpu_fallback(self.cfg, meeting, "diarize", "cuda out of memory", "crash")
+        self.assertTrue(ok)
+        m=db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(m["needs_diarization"]), 1)
+        self.assertEqual(int(m["needs_resummary"]), 1)
+
+    def test_process_meeting_raises_on_error(self):
+        src=Path(self.cfg["watch_dir"])/"bad.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpb',st.st_size,st.st_mtime,'bad','2026-01-01')
+        meeting=db.claim_next_queued(self.cfg)
+        with mock.patch.object(pipeline, "decode_audio", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                pipeline.process_meeting(self.cfg, meeting)
+        m=db.get_meeting(self.cfg, mid)
+        self.assertEqual(m["status"], "error")
+
+if __name__ == "__main__":
+    unittest.main()
