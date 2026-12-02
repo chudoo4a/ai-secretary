@@ -599,6 +599,32 @@ def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> Non
             logger.info("Посчитано эмбеддингов: %s", index + 1)
 
 
+def merge_participants_with_speakers(
+    participants: list[Any],
+    meeting: dict[str, Any],
+    segments: list[dict[str, Any]],
+) -> list[str]:
+    base = [str(p).strip() for p in (participants or []) if str(p).strip()]
+    if int(meeting.get("participants_manual") or 0) == 1:
+        return base
+    try:
+        speaker_names = json.loads(meeting.get("speaker_names") or "{}")
+    except Exception:
+        speaker_names = {}
+    seen = {p.casefold() for p in base}
+    for seg in segments:
+        sp = str(seg.get("speaker") or "").strip()
+        name = str(speaker_names.get(sp, sp) or sp).strip()
+        if not name or name.lower().startswith("спикер"):
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        base.append(name)
+    return base
+
+
 def summarize_segments(
     config: dict[str, Any],
     segments: list[dict[str, Any]],
@@ -953,13 +979,19 @@ def process_meeting(
             report("Формирование конспекта", 85)
             logger.info("Формирую конспект моделью %s", config["llm_model"])
             summary = summarize_segments(config, segments, {})
+            participants = merge_participants_with_speakers(
+                summary.get("participants", []),
+                db.get_meeting(config, meeting_id) or meeting,
+                segments,
+            )
+            summary["participants"] = participants
             db.save_summary(
                 config,
                 meeting_id,
                 summary["markdown"],
                 summary["decisions"],
                 summary["tasks"],
-                summary["participants"],
+                participants,
             )
         except Exception as exc:
             logger.exception("Не удалось сформировать конспект")
@@ -1097,6 +1129,19 @@ def diarize_meeting(
             error=keep_err,
             clear_error=keep_err is None,
         )
+        # Also merge speaker names into participants when not manually edited.
+        try:
+            cur = db.get_meeting(config, meeting_id) or {}
+            if int(cur.get("participants_manual") or 0) != 1:
+                parts = merge_participants_with_speakers(
+                    json.loads(cur.get("participants") or "[]"), cur, segs2
+                )
+                if parts != json.loads(cur.get("participants") or "[]"):
+                    with db.connect(config) as conn:
+                        conn.execute("UPDATE meetings SET participants=?, updated_at=? WHERE id=?",
+                                     (json.dumps(parts, ensure_ascii=False), db.now_iso(), meeting_id))
+        except Exception:
+            logger.exception("Не удалось обновить участников после диаризации #%s", meeting_id)
         write_markdown(config, meeting_id, status_override="done")
         # Refresh summary so it reflects speaker labels.
         try:
@@ -1132,14 +1177,20 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
         if not segments:
             raise RuntimeError("нет сохранённой расшифровки")
         speaker_names = json.loads(meeting.get("speaker_names") or "{}")
-        summary = summarize_segments(config, segments, speaker_names)
+        summary = summarize_segments(config, segments, {})
+        participants = merge_participants_with_speakers(
+            summary.get("participants", []),
+            db.get_meeting(config, meeting_id) or meeting,
+            segments,
+        )
+        summary["participants"] = participants
         db.save_summary(
             config,
             meeting_id,
             summary["markdown"],
             summary["decisions"],
             summary["tasks"],
-            summary["participants"],
+            participants,
         )
         markdown_path = write_markdown(config, meeting_id, status_override="done")
         if db.finish_meeting(config, meeting_id, markdown_path):
