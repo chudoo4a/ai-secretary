@@ -101,5 +101,44 @@ class ReviewFixTests(unittest.TestCase):
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur['status'], 'processing')
 
+    def test_claim_sets_tokens(self):
+        src=Path(self.cfg["watch_dir"])/"t3.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpt3',st.st_size,st.st_mtime,'t3','2026-01-01')
+        m=db.claim_next_queued(self.cfg)
+        self.assertTrue(str(m.get('processing_token') or ''))
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='done', needs_resummary=1 WHERE id=?", (mid,))
+        r=db.claim_resummary(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=0, needs_diarization=1 WHERE id=?", (mid,))
+        d=db.claim_diarization(self.cfg)
+        self.assertTrue(str(r.get('resummary_token') or ''))
+        self.assertTrue(str(d.get('diarization_token') or ''))
+
+    def test_stale_resummary_token_cannot_finish(self):
+        mid=self._make_done('r.wav')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1 WHERE id=?", (mid,))
+        r=db.claim_resummary(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1, resummary_token='' WHERE id=?", (mid,))
+        r2=db.claim_resummary(self.cfg)
+        db.finish_resummary(self.cfg, mid, task_token=r['resummary_token'])
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(cur['needs_resummary']), 2)  # stale token should not clear current claim
+
+    def test_stale_diarization_token_cannot_replace_artifacts(self):
+        mid=self._make_done('d.wav')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_diarization=1 WHERE id=?", (mid,))
+        d=db.claim_diarization(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_diarization=1, diarization_token='' WHERE id=?", (mid,))
+        d2=db.claim_diarization(self.cfg)
+        ok=db.replace_meeting_artifacts(self.cfg, mid, [], [], 't', needs_diarization=0, task_token=d['diarization_token'], task='diarize')
+        self.assertFalse(ok)
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(cur['needs_diarization']), 2)
+
 if __name__ == "__main__":
     unittest.main()
