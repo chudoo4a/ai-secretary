@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
 from pathlib import Path
@@ -64,16 +65,32 @@ class FolderScanner:
                 drift = None
             if drift and (int(drift["file_size"] or 0) != size or abs(float(drift["file_mtime"] or 0.0) - float(stat.st_mtime)) > 0.001):
                 self._states[key] = (size, mtime_ns, now)
+                try:
+                    db.kv_set(config, "last_scan_drift", json.dumps({"path": str(resolved), "meeting_id": int(drift["id"]), "reason": "size_mtime"}, ensure_ascii=False))
+                except Exception:
+                    pass
                 continue
             old_hash = str((drift["file_hash"] if drift else "") or "").strip()
-            if old_hash:
+            if drift:
                 try:
                     from .utils import sha256_file as _sha
                     cur_hash = _sha(resolved)
                 except Exception:
                     cur_hash = ""
-                if cur_hash and cur_hash != old_hash:
+                if old_hash and cur_hash and cur_hash != old_hash:
                     self._states[key] = (size, mtime_ns, now)
+                    try:
+                        db.kv_set(config, "last_scan_drift", json.dumps({"path": str(resolved), "meeting_id": int(drift["id"]), "reason": "hash"}, ensure_ascii=False))
+                    except Exception:
+                        pass
+                    continue
+                if (not old_hash) and cur_hash and str(drift["status"] if "status" in drift.keys() else "") in {"done","error","duplicate"}:
+                    # No stored hash to compare; do not silently treat as same meeting.
+                    self._states[key] = (size, mtime_ns, now)
+                    try:
+                        db.kv_set(config, "last_scan_drift", json.dumps({"path": str(resolved), "meeting_id": int(drift["id"]), "reason": "missing_old_hash"}, ensure_ascii=False))
+                    except Exception:
+                        pass
                     continue
             if db.has_fingerprint(config, source_fingerprint):
                 self._states.pop(key, None)

@@ -142,3 +142,26 @@ class ReviewFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_stale_save_summary_does_not_overwrite(self):
+        src=Path(self.cfg["watch_dir"])/"s.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fps',st.st_size,st.st_mtime,'s','2026-01-01')
+        m=db.claim_next_queued(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='queued', processing_token='' WHERE id=?", (mid,))
+        m2=db.claim_next_queued(self.cfg)
+        db.save_summary(self.cfg, mid, "old", [], [], ["old"], task_token=m['processing_token'], task='process')
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertNotEqual(cur.get('summary') or '', 'old')
+
+    def test_stale_set_markdown_path_does_not_overwrite(self):
+        src=Path(self.cfg["watch_dir"])/"m.wav"; src.write_bytes(b"RIFF")
+        st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpm',st.st_size,st.st_mtime,'m','2026-01-01')
+        m=db.claim_next_queued(self.cfg)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='queued', processing_token='', markdown_path='new.md' WHERE id=?", (mid,))
+        m2=db.claim_next_queued(self.cfg)
+        ok=db.set_markdown_path(self.cfg, mid, 'old.md', task_token=m['processing_token'], task='process')
+        self.assertFalse(ok)
+        cur=db.get_meeting(self.cfg, mid)
+        self.assertEqual(cur.get('markdown_path'), 'new.md')

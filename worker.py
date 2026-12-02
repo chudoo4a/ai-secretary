@@ -287,12 +287,12 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
                         with db.connect(config) as conn:
                             conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=? AND status='done'",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id),
+                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
                             )
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
-                        db.fail_meeting(config, meeting_id, err, "subprocess_crash")
+                        db.fail_meeting(config, meeting_id, err, "subprocess_crash", task_token=str(meeting.get('processing_token') or '') or None)
                 return
             now = time.monotonic()
             no_progress = now - last_progress

@@ -49,4 +49,18 @@ class ScanMetricsTests(unittest.TestCase):
         os.utime(f, (st.st_atime, st.st_mtime))
         sc=scanner.FolderScanner(); got=sc.scan(self.cfg)
         self.assertEqual(got, [])
+
+    def test_scanner_missing_old_hash_sets_drift_signal(self):
+        f=Path(self.cfg['watch_dir'])/'c.mp4'; f.write_bytes(b'orig')
+        st=f.stat(); fp='fp-c'
+        db.insert_scanned(self.cfg,f,fp,st.st_size,st.st_mtime,'c','2026-01-01')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET file_hash=NULL, status='done' WHERE source_path=?", (str(f.resolve()),))
+        f.write_bytes(b'new!')
+        os.utime(f,(st.st_atime,st.st_mtime))
+        sc=scanner.FolderScanner(); got=sc.scan(self.cfg)
+        self.assertEqual(got, [])
+        sig=db.kv_get(self.cfg,'last_scan_drift')
+        self.assertIsNotNone(sig)
+
 if __name__=='__main__': unittest.main()

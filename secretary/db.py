@@ -664,9 +664,12 @@ def save_transcription(
     transcript: str,
     duration_sec: float,
     language: str,
-) -> None:
-    replace_meeting_artifacts(
-        config, meeting_id, segments, chunks, transcript, duration=duration_sec, language=language
+    task_token: str | None = None,
+    task: str = "process",
+) -> bool:
+    return replace_meeting_artifacts(
+        config, meeting_id, segments, chunks, transcript, duration=duration_sec, language=language,
+        task_token=task_token, task=task,
     )
 
 
@@ -678,29 +681,40 @@ def save_summary(
     tasks: list[str],
     participants: list[str],
     error: str | None = None,
-) -> None:
+    task_token: str | None = None,
+    task: str = "process",
+) -> bool:
     with connect(config) as conn:
         row = conn.execute(
             "SELECT participants, participants_manual FROM meetings WHERE id=?",
             (meeting_id,),
         ).fetchone()
+        if row is None:
+            return False
         participants_manual = bool(row["participants_manual"]) if row is not None else False
         current_participants = row["participants"] if row is not None else "[]"
-        conn.execute(
+        where = "id=?"
+        vals: list[Any] = [
+            summary_markdown,
+            json.dumps(decisions, ensure_ascii=False),
+            json.dumps(tasks, ensure_ascii=False),
+            current_participants if participants_manual else json.dumps(participants, ensure_ascii=False),
+            json.dumps(participants, ensure_ascii=False),
+            1 if participants_manual else 0,
+            error,
+            now_iso(),
+            meeting_id,
+        ]
+        if task_token:
+            col = _task_token_col(task)
+            where += f" AND ({col}=? OR {col}='')"
+            vals.append(task_token)
+        cur = conn.execute(
             "UPDATE meetings SET summary=?, decisions=?, tasks=?, participants=?, participants_llm=?, "
-            "participants_manual=?, error=?, updated_at=? WHERE id=?",
-            (
-                summary_markdown,
-                json.dumps(decisions, ensure_ascii=False),
-                json.dumps(tasks, ensure_ascii=False),
-                current_participants if participants_manual else json.dumps(participants, ensure_ascii=False),
-                json.dumps(participants, ensure_ascii=False),
-                1 if participants_manual else 0,
-                error,
-                now_iso(),
-                meeting_id,
-            ),
+            f"participants_manual=?, error=?, updated_at=? WHERE {where}",
+            tuple(vals),
         )
+        return cur.rowcount > 0
 
 
 def finish_meeting(
@@ -754,12 +768,19 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type
         return cursor.rowcount > 0
 
 
-def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str) -> None:
+def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_token: str | None = None, task: str = "process") -> bool:
     with connect(config) as conn:
-        conn.execute(
-            "UPDATE meetings SET markdown_path=?, updated_at=? WHERE id=?",
-            (path, now_iso(), meeting_id),
+        where = "id=?"
+        vals: list[Any] = [path, now_iso(), meeting_id]
+        if task_token:
+            col = _task_token_col(task)
+            where += f" AND ({col}=? OR {col}='')"
+            vals.append(task_token)
+        cur = conn.execute(
+            f"UPDATE meetings SET markdown_path=?, updated_at=? WHERE {where}",
+            tuple(vals),
         )
+        return cur.rowcount > 0
 
 
 def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
@@ -1488,13 +1509,15 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
     return _row(row)
 
 
-def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None) -> None:
+def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None, clear_export_error: bool = True) -> None:
     sets = ["updated_at=?"]
     vals: list[Any] = [now_iso()]
     if path_docx is not None:
         sets.extend(["path_docx=?", "docx_status=?"]); vals.extend([path_docx, "ok" if path_docx else "pending"])
     if path_pdf is not None:
         sets.extend(["path_pdf=?", "pdf_status=?"]); vals.extend([path_pdf, "ok" if path_pdf else "pending"])
+    if clear_export_error and (path_docx is not None or path_pdf is not None):
+        sets.append("export_error=?"); vals.append("")
     if len(sets) == 1:
         return
     vals.append(report_id)
@@ -1507,6 +1530,8 @@ def update_report_export_status(config: dict[str, Any], report_id: int, docx_sta
     vals: list[Any] = [now_iso()]
     if docx_status is not None:
         sets.append("docx_status=?"); vals.append(str(docx_status))
+        if docx_status == "ok":
+            sets.append("path_docx=COALESCE(path_docx,'')")
     if pdf_status is not None:
         sets.append("pdf_status=?"); vals.append(str(pdf_status))
     if export_error is not None:

@@ -777,7 +777,8 @@ def summarize_segments(
 
 
 def write_markdown(
-    config: dict[str, Any], meeting_id: int, status_override: str | None = None
+    config: dict[str, Any], meeting_id: int, status_override: str | None = None,
+    task_token: str | None = None, task: str = "process",
 ) -> str:
     meeting = db.get_meeting(config, meeting_id)
     if meeting is None:
@@ -826,9 +827,15 @@ def write_markdown(
     content = "\n".join(lines).strip() + "\n"
     directory = ensure_private_dir(Path(config["library_dir"]).expanduser())
     path = directory / f"{date_value}_{slugify(title)}_{meeting_id}.md"
+    # Token guard before overwriting markdown path in DB; file write is idempotent for same content.
+    if task_token:
+        cur = db.get_meeting(config, meeting_id)
+        tok_col = "processing_token" if task == "process" else ("resummary_token" if task == "resummary" else "diarization_token")
+        if cur and str(cur.get(tok_col) or "") not in ("", str(task_token)):
+            return str(cur.get("markdown_path") or path)
     atomic_write_text(path, content, 0o600)
     old_path = meeting.get("markdown_path")
-    db.set_markdown_path(config, meeting_id, str(path))
+    db.set_markdown_path(config, meeting_id, str(path), task_token=task_token, task=task)
     if old_path and Path(old_path) != path:
         try:
             Path(old_path).unlink(missing_ok=True)
@@ -1183,6 +1190,8 @@ def process_meeting(
                 summary["decisions"],
                 summary["tasks"],
                 participants,
+                task_token=str(meeting.get("processing_token") or "") or None,
+                task="process",
             )
         except Exception as exc:
             logger.exception("Не удалось сформировать конспект")
@@ -1201,9 +1210,11 @@ def process_meeting(
                     tasks,
                     participants,
                     error=summary_error,
+                    task_token=str(meeting.get("processing_token") or "") or None,
+                    task="process",
                 )
         report("Сохранение результата", 95)
-        markdown_path = write_markdown(config, meeting_id, status_override="done")
+        markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("processing_token") or "") or None, task="process")
         db.finish_meeting(
             config,
             meeting_id,
@@ -1352,7 +1363,7 @@ def diarize_meeting(
                                      (json.dumps(parts, ensure_ascii=False), db.now_iso(), meeting_id))
         except Exception:
             logger.exception("Не удалось обновить участников после диаризации #%s", meeting_id)
-        write_markdown(config, meeting_id, status_override="done")
+        write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("diarization_token") or "") or None, task="diarize")
         # Refresh summary so it reflects speaker labels.
         try:
             cur = db.get_meeting(config, meeting_id) or {}
@@ -1410,9 +1421,11 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             summary["decisions"],
             summary["tasks"],
             participants,
+            task_token=str(meeting.get("resummary_token") or "") or None,
+            task="resummary",
         )
-        markdown_path = write_markdown(config, meeting_id, status_override="done")
-        if db.finish_meeting(config, meeting_id, markdown_path):
+        markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("resummary_token") or "") or None, task="resummary")
+        if db.set_markdown_path(config, meeting_id, markdown_path, task_token=str(meeting.get("resummary_token") or "") or None, task="resummary"):
             log_metrics(config, "resummary_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2))
             logger.info("Конспект пересобран для встречи #%s", meeting_id)
     except Exception as exc:
@@ -1432,8 +1445,10 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                     tasks,
                     participants,
                     error=f"Конспект не пересобран: {exc}",
+                    task_token=str(meeting.get("resummary_token") or "") or None,
+                    task="resummary",
                 )
-                write_markdown(config, meeting_id)
+                write_markdown(config, meeting_id, task_token=str(meeting.get("resummary_token") or "") or None, task="resummary")
         except Exception:
             logger.exception("Не удалось восстановить конспект #%s", meeting_id)
     finally:
