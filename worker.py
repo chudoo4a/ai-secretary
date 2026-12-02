@@ -167,7 +167,6 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
         mid = info.get("meeting_id")
         logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
         log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source)
-        # Persist safety override across config reloads.
         db.kv_set(config, "diarization_cuda_blocked", now_iso())
         db.kv_delete(config, "diarization_gpu_inflight")
         msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
@@ -180,15 +179,25 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
                     )
                 except Exception:
                     pass
-            # Quarantine any stale running diarization flags.
             conn.execute(
                 "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
                 (msg[:5000], now_iso()),
             )
+    # Whisper CUDA safety (default mitigation): if process was inflight on CUDA in WSL, block whisper CUDA.
+    winflight_raw = db.kv_get(config, "whisper_gpu_inflight")
+    if winflight_raw:
+        try:
+            winfo = json.loads(winflight_raw)
+        except Exception:
+            winfo = {"raw": winflight_raw}
+        logger.error("Обнаружен незавершённый GPU-whisper inflight=%s; включаю whisper CUDA block", winfo)
+        log_metrics(config, "whisper_gpu_inflight_detected", inflight=winfo, pid=os.getpid(), source=source)
+        db.kv_set(config, "whisper_cuda_blocked", now_iso())
+        db.kv_delete(config, "whisper_gpu_inflight")
     if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda" and bool(config.get("diarization_allow_cuda_wsl", False)):
         logger.warning("WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.")
         log_metrics(config, "diarize_cuda_wsl_risk", pid=os.getpid(), source=source)
-    return {"inflight": info, "cuda_blocked": bool(db.kv_get(config, "diarization_cuda_blocked"))}
+    return {"inflight": info, "cuda_blocked": bool(db.kv_get(config, "diarization_cuda_blocked")), "whisper_cuda_blocked": bool(db.kv_get(config, "whisper_cuda_blocked"))}
 
 
 def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any], task: str, err: str, reason: str) -> bool:
@@ -427,16 +436,22 @@ def process_queue(
         dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
         # if fallback requeued, needs_diarization==1 and error contains CPU retry
-        if done and int(done.get("needs_diarization") or 0) == 1 and "CPU" in str(done.get("error") or ""):
-            db.kv_set(config, "worker_last_error", str(done.get("error") or "")[:500])
-            log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=str(done.get("error") or "")[:500])
-        elif done and int(done.get("needs_diarization") or 0) == 0 and not str(done.get("error") or "").startswith("Диаризация не выполнена"):
+        status = str((done or {}).get("status") or "")
+        nd = int((done or {}).get("needs_diarization") or 0)
+        errtxt = str((done or {}).get("error") or "")
+        tok2 = str(meeting.get("diarization_token") or "")
+        if tok2 and done and str(done.get("diarization_token") or "") not in ("", tok2):
+            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="diarize", token=tok2[:8])
+        elif done and status == "done" and nd == 1:
+            db.kv_set(config, "worker_last_error", errtxt[:500])
+            log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=errtxt[:500])
+        elif done and status == "done" and nd == 0 and not errtxt.startswith("Диаризация не выполнена"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Диаризация готова: {name}", 100, int(meeting["id"]))
             log_metrics(config, "meeting_done", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt)
         else:
-            err = str((done or {}).get("error") or "диаризация не выполнена")[:500]
+            err = errtxt[:500] or "диаризация не выполнена"
             db.kv_set(config, "worker_last_error", err)
             log_metrics(config, "meeting_failed", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=err)
         # safety: clear stuck claim=2, but if CUDA was involved, prefer CPU requeue

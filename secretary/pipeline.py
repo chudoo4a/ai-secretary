@@ -148,12 +148,41 @@ def _run_whisper(
         _clear_torch_cuda_cache()
 
 
+def _torch_cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def pick_whisper_device(config: dict[str, Any], requested: str | None = None) -> str:
+    req = str(requested if requested is not None else config.get("whisper_device", "auto") or "auto").lower()
+    try:
+        if db.kv_get(config, "whisper_cuda_blocked"):
+            logger.warning("Whisper CUDA заблокирован safety-флагом; использую CPU")
+            return "cpu"
+    except Exception:
+        pass
+    if is_wsl() and req == "cuda" and not bool(config.get("diarization_allow_cuda_wsl", False)):
+        logger.warning("WSL + whisper_device=cuda запрещён по умолчанию; использую CPU")
+        return "cpu"
+    if req == "cpu":
+        return "cpu"
+    if req == "cuda":
+        if _torch_cuda_available():
+            return "cuda"
+        logger.warning("Запрошен CUDA для Whisper, но torch.cuda недоступен; использую CPU")
+        return "cpu"
+    return "cuda" if _torch_cuda_available() else "cpu"
+
+
 def transcribe(
     config: dict[str, Any], audio: Any, force_cpu: bool = False
 ) -> tuple[list[dict[str, Any]], str, str]:
-    device = str(config.get("whisper_device", "auto"))
+    device = "cpu" if force_cpu else pick_whisper_device(config)
     compute_type = str(config.get("whisper_compute_type", "auto"))
-    if force_cpu or device == "cpu":
+    if device == "cpu":
         try:
             return _run_whisper(audio, config, "cpu", "int8")
         except Exception:
@@ -163,6 +192,11 @@ def transcribe(
         return _run_whisper(audio, config, device, compute_type)
     except Exception as exc:
         logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
+        if is_wsl() or "cuda" in str(exc).lower():
+            try:
+                db.kv_set(config, "whisper_cuda_blocked", now_iso())
+            except Exception:
+                pass
         gc.collect()
     try:
         return _run_whisper(audio, config, "cpu", "int8")
@@ -936,6 +970,7 @@ def process_meeting(
         if force_cpu:
             logger.warning("Встреча #%s: принудительный CPU fallback для Whisper", meeting_id)
             log_metrics(config, "process_cpu_fallback", meeting_id=meeting_id, reason="cpu_fallback_flag")
+        whisper_inflight = "whisper_gpu_inflight"
         if transcribe_mocked or total_chunks == 1:
             # compatibility/simple path: keeps existing behavior and test mocks working
             for idx in range(total_chunks):
@@ -945,29 +980,45 @@ def process_meeting(
                 chunk_label = f"{idx + 1}/{total_chunks}"
                 p_base = 20 + int(45 * idx / max(total_chunks, 1))
                 report(f"Распознавание речи: часть {chunk_label}", p_base)
+                dev_try = "cpu" if force_cpu else pick_whisper_device(config)
+                if dev_try == "cuda":
+                    try: db.kv_set(config, whisper_inflight, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+                    except Exception: pass
                 log_metrics(config, "transcribe_chunk_start", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, force_cpu=force_cpu, include_torch=True)
                 chunk_audio = audio[start_sample:end_sample]
                 try:
                     part_segments, language, used_device = transcribe(config, chunk_audio, force_cpu=force_cpu)
                 except TypeError:
                     part_segments, language, used_device = transcribe(config, chunk_audio)
+                finally:
+                    try:
+                        if dev_try == "cuda" or is_wsl(): db.kv_delete(config, whisper_inflight)
+                    except Exception: pass
                 del chunk_audio
                 gc.collect()
                 log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
                 _append_part_segments(part_segments, offset, idx)
         else:
-            device = "cpu" if force_cpu else str(config.get("whisper_device", "auto"))
+            device = "cpu" if force_cpu else pick_whisper_device(config)
             compute_type = str(config.get("whisper_compute_type", "auto"))
             whisper_model = None
             used_device = device
             try:
                 try:
+                    if device == "cuda":
+                        try: db.kv_set(config, whisper_inflight, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+                        except Exception: pass
                     whisper_model = _load_whisper_model(config, device, "int8" if force_cpu else compute_type)
                     used_device = device
                 except Exception as exc:
                     if device == "cpu":
                         raise
                     logger.warning("Не удалось запустить Whisper на %s (%s), падаю на CPU", device, exc)
+                    if "cuda" in str(exc).lower() or is_wsl():
+                        try: db.kv_set(config, "whisper_cuda_blocked", now_iso())
+                        except Exception: pass
+                    try: db.kv_delete(config, whisper_inflight)
+                    except Exception: pass
                     gc.collect()
                     _clear_torch_cuda_cache()
                     try:
@@ -1018,6 +1069,10 @@ def process_meeting(
                     log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
                     _append_part_segments(part_segments, offset, idx)
             finally:
+                try:
+                    db.kv_delete(config, whisper_inflight)
+                except Exception:
+                    pass
                 if whisper_model is not None:
                     del whisper_model
                 gc.collect()
@@ -1165,7 +1220,10 @@ def process_meeting(
             _add_embeddings(config, chunks)
         except Exception:
             logger.exception("Не удалось посчитать эмбеддинги встречи #%s", meeting_id)
-        db.replace_meeting_artifacts(config, meeting_id, segments, chunks, transcript, speaker_names=speaker_names, task_token=str(meeting.get("processing_token") or "") or None, task="process")
+        ok = db.replace_meeting_artifacts(config, meeting_id, segments, chunks, transcript, speaker_names=speaker_names, task_token=str(meeting.get("processing_token") or "") or None, task="process")
+        if not ok:
+            logger.warning("replace_meeting_artifacts отклонён stale token для #%s", meeting_id)
+            return
         segments = db.get_segments(config, meeting_id)
         summary_error = None
         try:
@@ -1337,7 +1395,7 @@ def diarize_meeting(
             logger.exception("Не удалось посчитать эмбеддинги после диаризации #%s", meeting_id)
         cur_err = str(current.get("error") or "").strip()
         keep_err = cur_err if cur_err and not cur_err.startswith("Диаризация") else None
-        db.replace_meeting_artifacts(
+        ok = db.replace_meeting_artifacts(
             config,
             meeting_id,
             segs2,
@@ -1350,6 +1408,9 @@ def diarize_meeting(
             task_token=str(meeting.get("diarization_token") or "") or None,
             task="diarize",
         )
+        if not ok:
+            logger.warning("replace_meeting_artifacts (diarize) отклонён stale token для #%s", meeting_id)
+            return
         # Also merge speaker names into participants when not manually edited.
         try:
             cur = db.get_meeting(config, meeting_id) or {}

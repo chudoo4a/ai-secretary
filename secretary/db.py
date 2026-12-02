@@ -1407,7 +1407,28 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                                      (sn,snm,p,pl,now_iso(), int(r["id"])))
                     # deterministic artifact remap (no LLM resummary)
                     conn.execute("UPDATE segments SET speaker=? WHERE meeting_id=? AND speaker=?", (tgt_name, int(r["id"]), src_name))
-                    conn.execute("UPDATE chunks SET text=REPLACE(text, ?, ?) WHERE meeting_id=? AND text LIKE ?", (f"[{src_name}]", f"[{tgt_name}]", int(r["id"]), f"%[{src_name}]%"))
+                    conn.execute("UPDATE chunks SET text=REPLACE(text, ?, ?), speaker=CASE WHEN speaker=? THEN ? ELSE speaker END WHERE meeting_id=? AND (text LIKE ? OR speaker=?)",
+                                 (f"[{src_name}]", f"[{tgt_name}]", src_name, tgt_name, int(r["id"]), f"%[{src_name}]%", src_name))
+                    # deterministic transcript remap (no LLM summary regeneration)
+                    try:
+                        segs = conn.execute("SELECT start_sec, speaker, text FROM segments WHERE meeting_id=? ORDER BY start_sec,id", (int(r["id"]),)).fetchall()
+                        if segs:
+                            from .utils import format_ts as _format_ts
+                            lines=[]
+                            for seg in segs:
+                                sp = str(seg["speaker"] or "").strip()
+                                start = seg["start_sec"]
+                                prefix = f"[{_format_ts(start)}]"
+                                if sp:
+                                    lines.append(f"{sp} {prefix}")
+                                else:
+                                    lines.append(prefix)
+                                lines.append(str(seg["text"] or ""))
+                                lines.append("")
+                            new_transcript = "\n".join(lines).strip() + "\n"
+                            conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (new_transcript, now_iso(), int(r["id"])))
+                    except Exception:
+                        pass
                     # file remap best-effort
                     for pth_key in ("markdown_path",):
                         pth = str(r[pth_key] or "").strip()
