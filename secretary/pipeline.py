@@ -1195,7 +1195,7 @@ def process_meeting(
         report("Сохранение расшифровки", 70)
         transcript = build_transcript_text(segments, speaker_names)
         chunks = build_chunks(segments, int(config.get("chunk_chars", 1400)))
-        db.save_transcription(
+        ok = db.save_transcription(
             config,
             meeting_id,
             segments,
@@ -1203,7 +1203,12 @@ def process_meeting(
             transcript,
             duration,
             language,
+            task_token=str(meeting.get("processing_token") or "") or None,
+            task="process",
         )
+        if not ok:
+            logger.warning("save_transcription отклонён stale token для #%s", meeting_id)
+            return
         # queued after finish_meeting below
         if speaker_names:
             try:

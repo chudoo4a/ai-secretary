@@ -214,6 +214,13 @@ def render_sidebar(config: dict[str, Any]) -> str:
                 pass
         if status.get("last_scan"):
             st.sidebar.caption(f"Последнее сканирование: {status['last_scan'][11:19]}")
+        drift = db.kv_get(config, "last_scan_drift")
+        if drift:
+            try:
+                d = json.loads(drift)
+                st.sidebar.warning(f"Конфликт сканирования: {Path(str(d.get('path',''))).name} ({d.get('reason','drift')}, #{d.get('meeting_id','?')})")
+            except Exception:
+                st.sidebar.warning("Обнаружен конфликт сканирования файла")
         if running:
             if st.sidebar.button("Остановить обработчик", width="stretch"):
                 ok, message = stop_worker()

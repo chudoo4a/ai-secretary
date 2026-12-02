@@ -33,5 +33,9 @@ class ReportExportTests(unittest.TestCase):
         db.update_report_paths(cfg,rid,path_docx=str(root/'r.docx'))
         r=db.get_report(cfg,rid)
         self.assertEqual(r['docx_status'],'ok')
+        # export_error clears only when all formats are ok/skipped
+        self.assertEqual(r.get('export_error') or '', 'boom')
+        db.update_report_paths(cfg,rid,path_pdf=str(root/'r.pdf'))
+        r=db.get_report(cfg,rid)
         self.assertEqual(r.get('export_error') or '', '')
         tmp.cleanup()

@@ -4,6 +4,7 @@ import fcntl
 import json
 import re
 import secrets
+import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,9 @@ from .utils import secure_chmod
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="microseconds")
+
+
+logger = logging.getLogger(__name__)
 
 
 class _Connection(sqlite3.Connection):
@@ -1429,6 +1433,11 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                             conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (new_transcript, now_iso(), int(r["id"])))
                     except Exception:
                         pass
+                    # Policy A: summary/decisions/tasks/embeddings are not regenerated; mark potential staleness in logs only.
+                    try:
+                        logger.info("Merge remap: meeting #%s updated (segments/chunks/transcript/markdown); summary/embeddings unchanged", r["id"])
+                    except Exception:
+                        pass
                     # file remap best-effort
                     for pth_key in ("markdown_path",):
                         pth = str(r[pth_key] or "").strip()
@@ -1537,13 +1546,16 @@ def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str |
         sets.extend(["path_docx=?", "docx_status=?"]); vals.extend([path_docx, "ok" if path_docx else "pending"])
     if path_pdf is not None:
         sets.extend(["path_pdf=?", "pdf_status=?"]); vals.extend([path_pdf, "ok" if path_pdf else "pending"])
-    if clear_export_error and (path_docx is not None or path_pdf is not None):
-        sets.append("export_error=?"); vals.append("")
     if len(sets) == 1:
         return
     vals.append(report_id)
     with connect(config) as conn:
         conn.execute(f"UPDATE reports SET {', '.join(sets)} WHERE id=?", vals)
+        if clear_export_error:
+            conn.execute(
+                "UPDATE reports SET export_error='' , updated_at=? WHERE id=? AND docx_status IN ('ok','skipped') AND pdf_status IN ('ok','skipped')",
+                (now_iso(), report_id),
+            )
 
 
 def update_report_export_status(config: dict[str, Any], report_id: int, docx_status: str | None = None, pdf_status: str | None = None, export_error: str | None = None) -> None:
@@ -1551,8 +1563,6 @@ def update_report_export_status(config: dict[str, Any], report_id: int, docx_sta
     vals: list[Any] = [now_iso()]
     if docx_status is not None:
         sets.append("docx_status=?"); vals.append(str(docx_status))
-        if docx_status == "ok":
-            sets.append("path_docx=COALESCE(path_docx,'')")
     if pdf_status is not None:
         sets.append("pdf_status=?"); vals.append(str(pdf_status))
     if export_error is not None:
