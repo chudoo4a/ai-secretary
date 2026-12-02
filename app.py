@@ -197,10 +197,15 @@ def render_sidebar(config: dict[str, Any]) -> str:
         else:
             st.sidebar.warning("Обработчик не запущен")
         progress_at = status.get("progress_at")
+        hb = status.get("heartbeat")
         if running and status.get("meeting_id") and progress_at:
             try:
-                age = (datetime.now().astimezone() - datetime.fromisoformat(progress_at)).total_seconds()
-                if age > 120:
+                now = datetime.now().astimezone()
+                age = (now - datetime.fromisoformat(progress_at)).total_seconds()
+                hb_age = (now - datetime.fromisoformat(hb)).total_seconds() if hb else None
+                if age > 120 and hb_age is not None and hb_age <= 30:
+                    st.sidebar.info(f"Этап без смены процента {int(age)}с, worker жив (heartbeat {int(hb_age)}с)")
+                elif age > 120:
                     st.sidebar.warning(f"Нет обновления прогресса {int(age)}с — возможна зависшая задача")
             except Exception:
                 pass
@@ -377,19 +382,31 @@ def _queue_live(config: dict[str, Any]) -> None:
         st.write(f"**Статус воркера:** {'работает' if running else 'остановлен'}")
         st.write(f"**Текущий этап:** {stage or '—'}")
         st.progress(progress / 100.0 if progress else 0.0, text=f"{progress}%")
+        hb = status.get("heartbeat")
+        progress_at = status.get("progress_at")
         if active_id:
             meeting = db.get_meeting(config, int(active_id)) if str(active_id).isdigit() else None
             if meeting:
                 st.caption(f"Текущая встреча: #{active_id} · {meeting.get('title') or meeting['file_name']}")
-                detail = []
-                if stage:
-                    detail.append(f"Действие: {stage}")
-                if meeting.get("status") == "processing":
-                    detail.append("Идёт обработка")
-                if detail:
-                    st.info(" · ".join(detail))
             else:
                 st.caption(f"Текущая встреча: #{active_id}")
+        try:
+            now = datetime.now().astimezone()
+            age = int((now - datetime.fromisoformat(progress_at)).total_seconds()) if progress_at else None
+            hb_age = int((now - datetime.fromisoformat(hb)).total_seconds()) if hb else None
+        except Exception:
+            age = hb_age = None
+        details = []
+        if stage: details.append(f"Действие: {stage}")
+        if age is not None: details.append(f"прогресс обновлён {age}с назад")
+        if hb_age is not None: details.append(f"heartbeat {hb_age}с назад")
+        if details:
+            if age is not None and age > 120 and hb_age is not None and hb_age <= 30:
+                st.info(" · ".join(details) + " · worker жив, этап может быть долгим (CPU diarization)")
+            elif age is not None and age > 120 and (hb_age is None or hb_age > 30):
+                st.warning(" · ".join(details) + " · возможна зависшая задача")
+            else:
+                st.caption(" · ".join(details))
 
     meetings = db.list_meetings(
         config, statuses=["queued", "processing", "error", "duplicate"], limit=200
@@ -1482,8 +1499,11 @@ def render_settings(config: dict[str, Any]) -> None:
         diarization_allow_cuda_wsl = st.checkbox(
             "Разрешить CUDA diarization в WSL (опасно)",
             value=bool(config.get("diarization_allow_cuda_wsl", False)),
-            help="Опасный режим. Может полностью зависнуть WSL/ОС. Включайте только для отладки на свой риск.",
+            help="Опасный режим. Может полностью зависнуть WSL/ОС через dxg/NVIDIA. Включайте только при необходимости.",
         )
+        c1,c2 = st.columns(2)
+        diarization_cuda_memory_fraction = c1.number_input("CUDA memory fraction (diarization)", min_value=0.2, max_value=0.95, value=float(config.get("diarization_cuda_memory_fraction", 0.6)), step=0.05, help="Доля VRAM для CUDA diarization. Ниже — безопаснее, но медленнее/возможны ошибки.")
+        diarization_cuda_window_seconds = c2.number_input("Окно CUDA diarization, сек", min_value=60, max_value=600, value=int(config.get("diarization_cuda_window_seconds", 120)), step=30, help="Размер окна diarization на GPU. Меньше — меньше риск OOM/hang, больше — лучше склейка спикеров.")
         hf_token_set = bool(config.get("hf_token"))
         hf_token = st.text_input(
             "Новый HF-токен для pyannote",
@@ -1697,6 +1717,8 @@ def render_settings(config: dict[str, Any]) -> None:
                     "diarization_enabled": bool(diarization_enabled),
                     "diarization_device": diarization_device,
                     "diarization_allow_cuda_wsl": bool(diarization_allow_cuda_wsl),
+                    "diarization_cuda_memory_fraction": float(diarization_cuda_memory_fraction),
+                    "diarization_cuda_window_seconds": int(diarization_cuda_window_seconds),
                     "ollama_url": ollama_url.strip(),
                     "llm_provider": llm_provider,
                     "llm_model": llm_model.strip(),

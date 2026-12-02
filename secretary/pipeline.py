@@ -246,7 +246,20 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
         else:
             os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
     if diar_device == "cuda" and torch.cuda.is_available():
-        logger.warning("Diarization использует CUDA (риск hard hang в WSL/driver).")
+        mem_frac = float(config.get("diarization_cuda_memory_fraction", 0.6) or 0.6)
+        mem_frac = min(max(mem_frac, 0.2), 0.95)
+        try:
+            torch.cuda.set_per_process_memory_fraction(mem_frac, 0)
+        except Exception as exc:
+            logger.warning("Не удалось установить CUDA memory fraction: %s", exc)
+        try:
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
+            torch.backends.cudnn.benchmark = False
+        except Exception:
+            pass
+        logger.warning("Diarization использует CUDA (mem_fraction=%s, риск hard hang в WSL/driver).", mem_frac)
+        log_metrics(config, "diarize_cuda_enabled", mem_fraction=mem_frac, wsl=is_wsl(), include_torch=True)
         pipeline.to(torch.device("cuda"))
     else:
         try:
@@ -1175,10 +1188,12 @@ def diarize_meeting(
         audio = decode_audio(source)
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
         max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
-        if duration > max_diar_sec:
+        diar_device = resolve_diarization_device(config)
+        window = int(config.get("diarization_cuda_window_seconds", 120) or 120) if diar_device == "cuda" else max_diar_sec
+        window = max(60, min(window, 600))
+        if duration > window:
             # chunked diarization: process windows to reduce hang/OOM risk
             sr = 16000
-            window = max_diar_sec
             turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
             chunks_n = max(1, int(math.ceil(len(audio) / (sr * window))))
             for idx in range(chunks_n):
@@ -1186,6 +1201,7 @@ def diarize_meeting(
                 e0 = min(len(audio), (idx + 1) * sr * window)
                 offset = s0 / sr
                 report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device=diar_device, include_torch=True)
                 chunk_audio = audio[s0:e0]
                 try:
                     turns = diarize(config, chunk_audio)
@@ -1194,6 +1210,7 @@ def diarize_meeting(
                     gc.collect()
                     _clear_torch_cuda_cache()
                 turns_by_window.append((offset, [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]))
+                log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=idx+1, windows=chunks_n, turns=len(turns), device=diar_device, include_torch=True)
             report("Склейка спикеров между окнами", 72)
             turns_all = _reconcile_chunked_turns(config, audio, turns_by_window)
         else:

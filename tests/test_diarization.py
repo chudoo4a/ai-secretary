@@ -105,3 +105,11 @@ class DiarizationTests(unittest.TestCase):
         with mock.patch.object(pipeline, "is_wsl", return_value=False):
             with mock.patch.dict("sys.modules", {"torch": fake_torch}):
                 self.assertEqual(pipeline.resolve_diarization_device(cfg), "cpu")
+
+    def test_resolve_diarization_device_cuda_outside_wsl(self):
+        cfg = dict(self.cfg)
+        cfg["diarization_device"] = "cuda"
+        fake_torch = mock.Mock(); fake_torch.cuda.is_available.return_value = True
+        with mock.patch.object(pipeline, "is_wsl", return_value=False):
+            with mock.patch.dict("sys.modules", {"torch": fake_torch}):
+                self.assertEqual(pipeline.resolve_diarization_device(cfg), "cuda")
