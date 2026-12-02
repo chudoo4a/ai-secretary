@@ -115,3 +115,11 @@ bash -n run.sh setup.sh
 - `tests/` — unit- и интеграционные проверки.
 - `run.sh`, `setup.sh` — запуск и установка.
 - `AGENTS.md` — правила разработки и ревью.
+
+
+## Diarization safety (WSL/GPU)
+
+- В WSL CUDA diarization по умолчанию **не** используется автоматически; явный CUDA в WSL блокируется без `diarization_allow_cuda_wsl=true`.
+- После inflight/crash/hang CUDA diarization ставится persisted safety block (`diarization_cuda_blocked`) до ручной проверки.
+- В processing path CUDA diarization по умолчанию откладывается в отдельную очередь; inline diarization запускается в отдельном subprocess с timeout.
+- **Ограничение**: hard hang WSL/dxg/GPU драйвера не может быть гарантированно устранён из userspace. Для максимальной безопасности используйте CPU diarization.

@@ -11,10 +11,15 @@
 
 ## Открыто
 
-- **P1: старая попытка может перезаписать новую (attempt/owner token)** — нужен attempt token при claim, проверка владельца при publish/DB/file write, recovery отзывает токен; защита от orphan child overwrite.
 - **P1: после сбоя markdown/export в diarization состояние не восстанавливается** — нужна idempotent publish: artifacts+markdown+flags согласованно, pending publish/recovery, чтобы не оставлять `needs_diarization=0` при незавершённой публикации.
-- **P1: замена исходника с тем же size/mtime под тем же meeting ID** — сверять старый `file_hash`, запрет silent replace / новая версия / явное подтверждение; особенно при force/retry.
 - **Архитектурный долг** — task state machine/registry, разбиение `db.py`, более надёжный markdown→PDF renderer, per-task worker status/аудит, централизованный publish/persistence слой.
+
+## Mitigation/исправлено (этап 4, 2026-12-02)
+
+- **Attempt/owner token (schema v12)**: `processing_token/resummary_token/diarization_token` при claim; проверка токена в `finish/fail/mark_duplicate/finish_resummary/replace_meeting_artifacts`; stale task не перезаписывает новую попытку. Worker/pipeline передают token; fallback/requeue очищают token.
+- **Hash drift guard**: scanner/pipeline сверяют `file_hash` при same-path/same-size/mtime drift; не silent enqueue.
+- **Inline diarization hard-hang mitigation**: в processing path inline diarization по умолчанию отложена в очередь для CUDA; CPU inline diarization выполняется в отдельном spawn subprocess с timeout; при timeout блокируется CUDA diarization safety flag. **Ограничение**: WSL/dxg hard hang не может быть гарантированно устранён из userspace.
+- **Export status**: reports schema v11 (`docx_status/pdf_status/export_error/updated_at`) + UI retry.
 
 ## Уже исправлено в этой серии
 

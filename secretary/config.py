@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "diarization_allow_cuda_wsl": False,
     "diarization_cuda_memory_fraction": 0.6,
     "diarization_cuda_window_seconds": 120,
+    "diarization_inline_timeout_seconds": 900,
     "hf_token": "",
     "ollama_url": "http://127.0.0.1:11434",
     "llm_provider": "ollama",
@@ -193,6 +194,9 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     result["diarization_cuda_memory_fraction"] = min(max(result["diarization_cuda_memory_fraction"], 0.2), 0.95)
     result["diarization_cuda_window_seconds"] = _as_int(
         result.get("diarization_cuda_window_seconds"), "diarization_cuda_window_seconds", 60, 600
+    )
+    result["diarization_inline_timeout_seconds"] = _as_int(
+        result.get("diarization_inline_timeout_seconds"), "diarization_inline_timeout_seconds", 60, 7200
     )
     result["llm_num_ctx"] = _as_int(result.get("llm_num_ctx"), "llm_num_ctx", 512, 1048576)
     result["llm_timeout_seconds"] = _as_int(

@@ -1031,39 +1031,102 @@ def process_meeting(
             diarization_enabled = False
         if diarization_enabled:
             diar_device = resolve_diarization_device(config)
-            inflight_key = "diarization_gpu_inflight"
-            try:
-                if diar_device == "cuda" or (is_wsl() and str(config.get("diarization_device","auto")).lower() == "cuda"):
-                    db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "mode": "inline", "device": diar_device}))
-                    log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device, mode="inline")
-                report("Разделение спикеров", 58)
-                logger.info("Разделяю спикеров")
-                turns = diarize(config, audio)
-                label_map = assign_speakers(segments, turns)
-                report("Сопоставление спикеров", 64)
+            inline_hard_timeout = int(config.get("diarization_inline_timeout_seconds", 900) or 900)
+            # Stage 4 mitigation: never run CUDA diarization inline in processing path on WSL/risky setups.
+            if diar_device == "cuda" and is_wsl() and not bool(config.get("diarization_allow_cuda_wsl", False)):
+                warnings.append("Inline CUDA diarization в WSL отключена из-за риска hard hang; поставлено в очередь на CPU.")
+                diarization_deferred = True
+                diarization_enabled = False
+            if diarization_enabled and diar_device == "cuda":
+                # For inline CUDA diarization, prefer deferred queue to avoid WSL/GPU hard-hang in processing path.
+                warnings.append("CUDA diarization отложена в отдельную очередь для снижения риска hard hang при обработке.")
+                diarization_deferred = True
+                diarization_enabled = False
+            if diarization_enabled:
+                inflight_key = "diarization_gpu_inflight"
                 try:
-                    speaker_names = identify_speakers_by_samples(config, audio, turns, label_map)
-                    if speaker_names:
-                        warnings.append(f"Спикеры сопоставлены по образцам: {len(speaker_names)}")
+                    if diar_device == "cuda" or (is_wsl() and str(config.get("diarization_device","auto")).lower() == "cuda"):
+                        db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "mode": "inline", "device": diar_device}))
+                        log_metrics(config, "diarize_gpu_inflight_set", meeting_id=meeting_id, diarization_device=diar_device, mode="inline")
+                    report("Разделение спикеров", 58)
+                    logger.info("Разделяю спикеров (inline, device=%s)", diar_device)
+                    import multiprocessing as _mp
+                    ctx = _mp.get_context("spawn")
+                    q = ctx.Queue()
+                    def _inline_diar_target(cfg, aud_path, sr, outq):
+                        try:
+                            import numpy as _np, soundfile as _sf
+                            from secretary.pipeline import diarize as _diarize
+                            a, srr = _sf.read(str(aud_path), dtype="float32", always_2d=False)
+                            if getattr(a, "ndim", 1) > 1:
+                                a = a.mean(axis=1)
+                            if int(srr) != 16000:
+                                # should already be 16k
+                                pass
+                            outq.put(("ok", _diarize(cfg, _np.asarray(a, dtype=_np.float32))))
+                        except Exception as e:
+                            outq.put(("err", f"{type(e).__name__}: {e}"))
+                    # write temp wav for subprocess boundary
+                    import tempfile, soundfile as _sf
+                    _td = tempfile.mkdtemp(prefix="inline_diar_")
+                    _wav = Path(_td)/"audio.wav"
+                    _sf.write(str(_wav), audio, 16000)
+                    proc = ctx.Process(target=_inline_diar_target, args=(config, str(_wav), 16000, q), daemon=False)
+                    proc.start()
+                    proc.join(timeout=max(60, inline_hard_timeout))
+                    if proc.is_alive():
+                        proc.terminate(); proc.join(timeout=10)
+                        if proc.is_alive():
+                            proc.kill(); proc.join(timeout=5)
+                        if diar_device == "cuda":
+                            db.kv_set(config, "diarization_cuda_blocked", now_iso())
+                        raise RuntimeError(f"inline diarization timeout/hang ({inline_hard_timeout}s), device={diar_device}")
+                    msg = None
+                    try:
+                        msg = q.get_nowait()
+                    except Exception:
+                        pass
+                    try:
+                        q.close(); q.join_thread()
+                    except Exception:
+                        pass
+                    try:
+                        import shutil
+                        shutil.rmtree(_td, ignore_errors=True)
+                    except Exception:
+                        pass
+                    if not msg:
+                        raise RuntimeError(f"inline diarization subprocess returned no result (exit={proc.exitcode})")
+                    if msg[0] == "err":
+                        raise RuntimeError(str(msg[1]))
+                    turns = msg[1]
+                    label_map = assign_speakers(segments, turns)
+                    report("Сопоставление спикеров", 64)
+                    try:
+                        speaker_names = identify_speakers_by_samples(config, audio, turns, label_map)
+                        if speaker_names:
+                            warnings.append(f"Спикеры сопоставлены по образцам: {len(speaker_names)}")
+                    except Exception as exc:
+                        logger.warning("Сопоставление спикеров по образцам не выполнено: %s", exc)
+                        warnings.append(f"Сопоставление спикеров по образцам не выполнено: {exc}")
+                    try:
+                        created = auto_register_unknown_speakers(config, audio, turns, label_map, speaker_names, meeting)
+                        if created:
+                            warnings.append(f"Созданы новые спикеры по неизвестным голосам: {created}")
+                    except Exception as exc:
+                        logger.warning("Автосоздание спикеров по образцам не выполнено: %s", exc)
+                        warnings.append(f"Автосоздание спикеров по образцам не выполнено: {exc}")
                 except Exception as exc:
-                    logger.warning("Сопоставление спикеров по образцам не выполнено: %s", exc)
-                    warnings.append(f"Сопоставление спикеров по образцам не выполнено: {exc}")
-                try:
-                    created = auto_register_unknown_speakers(config, audio, turns, label_map, speaker_names, meeting)
-                    if created:
-                        warnings.append(f"Созданы новые спикеры по неизвестным голосам: {created}")
-                except Exception as exc:
-                    logger.warning("Автосоздание спикеров по образцам не выполнено: %s", exc)
-                    warnings.append(f"Автосоздание спикеров по образцам не выполнено: {exc}")
-            except Exception as exc:
-                logger.warning("Диаризация не выполнена: %s", exc)
-                warnings.append(f"Диаризация не выполнена: {exc}")
-            finally:
-                try:
-                    if diar_device == "cuda" or is_wsl():
-                        db.kv_delete(config, inflight_key)
-                except Exception:
-                    pass
+                    logger.warning("Диаризация не выполнена: %s", exc)
+                    warnings.append(f"Диаризация не выполнена: {exc}")
+                    if diar_device == "cuda":
+                        diarization_deferred = True
+                finally:
+                    try:
+                        if diar_device == "cuda" or is_wsl():
+                            db.kv_delete(config, inflight_key)
+                    except Exception:
+                        pass
 
         del audio
         gc.collect()

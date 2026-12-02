@@ -185,8 +185,8 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
                 "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
                 (msg[:5000], now_iso()),
             )
-    if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda":
-        logger.warning("WSL + diarization_device=cuda: высокий риск полного зависания ОС. Принудительно использую CPU.")
+    if is_wsl() and str(config.get("diarization_device", "auto")).lower() == "cuda" and bool(config.get("diarization_allow_cuda_wsl", False)):
+        logger.warning("WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.")
         log_metrics(config, "diarize_cuda_wsl_risk", pid=os.getpid(), source=source)
     return {"inflight": info, "cuda_blocked": bool(db.kv_get(config, "diarization_cuda_blocked"))}
 
