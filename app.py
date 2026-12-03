@@ -40,6 +40,7 @@ st.set_page_config(page_title="ИИ-секретарь", layout="wide")
 PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Чат", "Отчёты", "Настройки"]
 
 
+from secretary import report_service, speaker_service
 from secretary.ui_utils import clamped_int, human_size, module_present, read_json
 
 
@@ -928,27 +929,8 @@ def _safe_speaker_sample_path(config: dict[str, Any], file_path: str) -> Path | 
     return None
 
 
-def _save_speaker_sample(config: dict[str, Any], speaker_id: int, upload) -> None:
-    samples_dir = db.speaker_samples_dir(config)
-    suffix = Path(upload.name).suffix.lower() or ".wav"
-    safe = slugify(Path(upload.name).stem) or "sample"
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    target = samples_dir / f"speaker_{speaker_id}_{stamp}_{safe}{suffix}"
-    data = upload.getvalue()
-    max_bytes = 50 * 1024 * 1024
-    if len(data) > max_bytes:
-        raise ValueError("Файл образца слишком большой (лимит 50 МБ)")
-    target.write_bytes(data)
-    os.chmod(target, 0o600)
-    mime = upload.type or ""
-    try:
-        db.add_speaker_sample(config, speaker_id, upload.name, str(target), mime, None)
-    except Exception:
-        try:
-            target.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+_safe_speaker_sample_path = speaker_service.safe_speaker_sample_path
+_save_speaker_sample = speaker_service.save_speaker_sample
 
 
 def render_speakers(config: dict[str, Any]) -> None:
@@ -1347,21 +1329,10 @@ def render_reports(config: dict[str, Any]) -> None:
         with row_r:
             if st.button("Удалить", key=f"del_report_{rid}", use_container_width=True):
                 paths = db.delete_report(config, rid)
-                reports_root = Path(config.get("reports_dir") or (ROOT / "reports")).expanduser().resolve()
-                for k in ("path", "path_docx", "path_pdf"):
-                    p = (paths or {}).get(k)
-                    if not p:
-                        continue
-                    try:
-                        pth = Path(str(p)).expanduser().resolve()
-                    except Exception:
-                        continue
-                    if not pth.is_relative_to(reports_root):
-                        continue
-                    try:
-                        pth.unlink(missing_ok=True)
-                    except OSError as exc:
-                        st.warning(f"Не удалось удалить файл отчёта {pth.name}: {exc}")
+                root = report_service.reports_root(config, ROOT)
+                errs = report_service.delete_report_files(paths, root)
+                for err in errs:
+                    st.warning(f"Не удалось удалить файл отчёта {err}")
                 st.success(f"Отчёт {rid} удалён")
                 st.rerun()
         with row_l:
@@ -1376,18 +1347,10 @@ def render_reports(config: dict[str, Any]) -> None:
                 st.markdown(report["content"])
                 c1, c2, c3, c4 = st.columns(4)
                 title = report.get("title") or f"report_{rid}"
-                reports_root = Path(config.get("reports_dir") or (ROOT / "reports")).expanduser().resolve()
-                def _safe_report_path(raw: Any) -> Path | None:
-                    if not raw:
-                        return None
-                    try:
-                        pth = Path(str(raw)).expanduser().resolve()
-                    except Exception:
-                        return None
-                    return pth if pth.is_relative_to(reports_root) else None
-                docx_p = _safe_report_path(report.get("path_docx"))
-                pdf_p = _safe_report_path(report.get("path_pdf"))
-                md_p = _safe_report_path(report.get("path"))
+                root = report_service.reports_root(config, ROOT)
+                docx_p = report_service.safe_report_path(report.get("path_docx"), root)
+                pdf_p = report_service.safe_report_path(report.get("path_pdf"), root)
+                md_p = report_service.safe_report_path(report.get("path"), root)
                 if docx_p and docx_p.exists():
                     docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
                 else:
