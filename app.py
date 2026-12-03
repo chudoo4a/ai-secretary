@@ -182,11 +182,38 @@ def connected_models(config: dict[str, Any]) -> tuple[list[str], str | None]:
         return [], str(exc)
 
 
+IMPROVEMENT_PLAN = [
+    {"id": "P1-1", "priority": "P1", "status": "done", "title": "merge_speakers: dead return + контракт", "area": "db/merge"},
+    {"id": "P1-2", "priority": "P1", "status": "done", "title": "test_review_fixes: хвостовые тесты в классе", "area": "tests"},
+    {"id": "P1-3", "priority": "P1", "status": "done", "title": "reports delete: проверка пути внутри reports_dir", "area": "app/security"},
+    {"id": "P1-4", "priority": "P1", "status": "done", "title": "merge_speakers: логирование file remap ошибок", "area": "db/merge"},
+    {"id": "P2-1", "priority": "P2", "status": "planned", "title": "Единый wrapper/audit token-guarded writes + stale_task_ignored", "area": "db/pipeline/worker"},
+    {"id": "P2-2", "priority": "P2", "status": "planned", "title": "Startup reconcile DB↔markdown/artifacts", "area": "worker/db"},
+    {"id": "P2-3", "priority": "P2", "status": "planned", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
+    {"id": "P3-1", "priority": "P3", "status": "planned", "title": "Декомпозиция app.py на services/ui", "area": "app"},
+    {"id": "P3-2", "priority": "P3", "status": "planned", "title": "Observability schema + rate-limit heavy metrics", "area": "monitoring"},
+    {"id": "P3-3", "priority": "P3", "status": "planned", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
+]
+
+
+def _render_plan_sidebar() -> None:
+    with st.sidebar.expander("План доработок (сводный)", expanded=True):
+        done = sum(1 for x in IMPROVEMENT_PLAN if x["status"] == "done")
+        total = len(IMPROVEMENT_PLAN)
+        st.caption(f"Выполнено: {done}/{total}")
+        st.progress(done / total if total else 1.0)
+        for item in IMPROVEMENT_PLAN:
+            mark = "✅" if item["status"] == "done" else "⏳" if item["status"] == "in_progress" else "⬜"
+            st.write(f"{mark} **{item['id']}** [{item['priority']}] {item['title']}")
+            st.caption(item["area"])
+
+
 def render_sidebar(config: dict[str, Any]) -> str:
     st.sidebar.title("ИИ-секретарь")
     if "nav_page" not in st.session_state or st.session_state["nav_page"] not in PAGES:
         st.session_state["nav_page"] = PAGES[0]
     page = st.sidebar.radio("Раздел", PAGES, key="nav_page", label_visibility="collapsed")
+    _render_plan_sidebar()
     stats = db.stats(config)
     if page in ("Обзор", "Очередь"):
         status = db.worker_status(config)
@@ -1428,13 +1455,21 @@ def render_reports(config: dict[str, Any]) -> None:
         with row_r:
             if st.button("Удалить", key=f"del_report_{rid}", use_container_width=True):
                 paths = db.delete_report(config, rid)
+                reports_root = Path(config.get("reports_dir") or (ROOT / "reports")).expanduser().resolve()
                 for k in ("path", "path_docx", "path_pdf"):
                     p = (paths or {}).get(k)
-                    if p:
-                        try:
-                            Path(p).unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    if not p:
+                        continue
+                    try:
+                        pth = Path(str(p)).expanduser().resolve()
+                    except Exception:
+                        continue
+                    if not pth.is_relative_to(reports_root):
+                        continue
+                    try:
+                        pth.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 st.success(f"Отчёт {rid} удалён")
                 st.rerun()
         with row_l:
@@ -1449,9 +1484,18 @@ def render_reports(config: dict[str, Any]) -> None:
                 st.markdown(report["content"])
                 c1, c2, c3, c4 = st.columns(4)
                 title = report.get("title") or f"report_{rid}"
-                docx_p = Path(report.get("path_docx") or "") if report.get("path_docx") else None
-                pdf_p = Path(report.get("path_pdf") or "") if report.get("path_pdf") else None
-                md_p = Path(report.get("path") or "") if report.get("path") else None
+                reports_root = Path(config.get("reports_dir") or (ROOT / "reports")).expanduser().resolve()
+                def _safe_report_path(raw: Any) -> Path | None:
+                    if not raw:
+                        return None
+                    try:
+                        pth = Path(str(raw)).expanduser().resolve()
+                    except Exception:
+                        return None
+                    return pth if pth.is_relative_to(reports_root) else None
+                docx_p = _safe_report_path(report.get("path_docx"))
+                pdf_p = _safe_report_path(report.get("path_pdf"))
+                md_p = _safe_report_path(report.get("path"))
                 if docx_p and docx_p.exists():
                     docx_bytes = docx_p.read_bytes(); docx_name = docx_p.name
                 else:

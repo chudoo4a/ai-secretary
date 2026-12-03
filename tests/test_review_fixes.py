@@ -140,9 +140,6 @@ class ReviewFixTests(unittest.TestCase):
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(int(cur['needs_diarization']), 2)
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_stale_save_summary_does_not_overwrite(self):
         src=Path(self.cfg["watch_dir"])/"s.wav"; src.write_bytes(b"RIFF")
         st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fps',st.st_size,st.st_mtime,'s','2026-01-01')
@@ -165,3 +162,7 @@ if __name__ == "__main__":
         self.assertFalse(ok)
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur.get('markdown_path'), 'new.md')
+
+
+if __name__ == "__main__":
+    unittest.main()

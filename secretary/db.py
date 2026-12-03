@@ -1329,6 +1329,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
         raise ValueError("Целевой спикер должен иметь вручную указанное ФИО")
     moved_samples = 0
     with connect(config) as conn:
+        file_errors: list[str] = []
         src_samples = conn.execute(
             "SELECT id, file_path FROM speaker_samples WHERE speaker_id=? ORDER BY id",
             (int(source_speaker_id),),
@@ -1347,9 +1348,13 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                     candidate = samples_dir / f"{stem}_{int(row['id'])}{suffix}"
                 if candidate.resolve() != old.resolve():
                     candidate.parent.mkdir(parents=True, exist_ok=True)
-                    old.replace(candidate)
-                    secure_chmod(candidate, 0o600)
-                    new_path = str(candidate)
+                    try:
+                        old.replace(candidate)
+                        secure_chmod(candidate, 0o600)
+                        new_path = str(candidate)
+                    except Exception:
+                        file_errors.append(f"sample:{row['id']}")
+                        logger.warning("merge_speakers: не удалось переместить sample #%s", row["id"], exc_info=True)
             conn.execute(
                 "UPDATE speaker_samples SET speaker_id=?, file_path=? WHERE id=?",
                 (int(target_speaker_id), new_path, int(row["id"])),
@@ -1454,7 +1459,8 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                             if new_txt != txt:
                                 pp.write_text(new_txt, encoding='utf-8')
                         except Exception:
-                            pass
+                            file_errors.append(f"markdown:{r['id']}")
+                            logger.warning("merge_speakers: не удалось обновить markdown %s для встречи #%s", pth, r["id"], exc_info=True)
     return {
         "source_id": int(source_speaker_id),
         "target_id": int(target_speaker_id),
@@ -1462,12 +1468,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
         "target_name": tgt_name,
         "source_name": src_name,
         "affected_meeting_ids": affected_meeting_ids,
-    }
-    return {
-        "source_id": int(source_speaker_id),
-        "target_id": int(target_speaker_id),
-        "moved_samples": moved_samples,
-        "target_name": tgt_name,
+        "file_errors": file_errors,
     }
 
 
