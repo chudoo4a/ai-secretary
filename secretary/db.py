@@ -805,7 +805,21 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type
     return ok
 
 
+def _path_under_root(path: str | Path, root: str | Path) -> bool:
+    try:
+        p = Path(path).expanduser().resolve()
+        r = Path(root).expanduser().resolve()
+        return p.is_relative_to(r)
+    except Exception:
+        return False
+
+
 def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_token: str | None = None, task: str = "process") -> bool:
+    # safety: markdown should live under library_dir
+    lib_root = config.get("library_dir") or (ROOT / "library")
+    if path and not _path_under_root(path, lib_root):
+        logger.warning("set_markdown_path rejected outside library_dir meeting=%s path=%s", meeting_id, path)
+        return False
     with connect(config) as conn:
         where = "id=?"
         vals: list[Any] = [path, now_iso(), meeting_id]
@@ -1577,6 +1591,11 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
 
 
 def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None, clear_export_error: bool = True) -> None:
+    reports_root = config.get("reports_dir") or (ROOT / "reports")
+    for candidate in (path_docx, path_pdf):
+        if candidate and not _path_under_root(candidate, reports_root):
+            logger.warning("update_report_paths rejected outside reports_dir report=%s path=%s", report_id, candidate)
+            return
     sets = ["updated_at=?"]
     vals: list[Any] = [now_iso()]
     if path_docx is not None:

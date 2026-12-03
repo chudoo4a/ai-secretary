@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any
 
@@ -40,13 +41,21 @@ def _headers(config: dict[str, Any]) -> dict[str, str]:
     return headers
 
 
+def _sanitize_provider_error(text: str, limit: int = 300) -> str:
+    t = str(text or "")
+    t = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "Bearer ***", t, flags=re.IGNORECASE)
+    t = re.sub(r"(api[_-]?key|token|password)\s*[:=]\s*[^\s,;]+", r"\1=***", t, flags=re.IGNORECASE)
+    t = t.replace("\n", " ").strip()
+    return t[:limit]
+
+
 def _post_json(url: str, payload: dict[str, Any], timeout: float, headers: dict[str, str], provider: str) -> dict[str, Any]:
     try:
         response = requests.post(url, json=payload, timeout=timeout, headers=headers)
     except requests.RequestException as exc:
         raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
     if response.status_code >= 400:
-        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {_sanitize_provider_error(response.text)}")
     try:
         data = response.json()
     except ValueError as exc:
@@ -107,7 +116,7 @@ def _post_json_get(url: str, timeout: float, headers: dict[str, str], provider: 
     except requests.RequestException as exc:
         raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
     if response.status_code >= 400:
-        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {_sanitize_provider_error(response.text)}")
     try:
         data = response.json()
     except ValueError as exc:

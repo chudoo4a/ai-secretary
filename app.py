@@ -211,7 +211,7 @@ IMPROVEMENT_PLAN = [
     {"id": "P2-2", "priority": "P2", "status": "done", "title": "Startup reconcile DB↔markdown/artifacts", "area": "worker/db"},
     {"id": "P2-3", "priority": "P2", "status": "done", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
     {"id": "P3-1", "priority": "P3", "status": "planned", "title": "Декомпозиция app.py на services/ui (отложено: большой рефакторинг)", "area": "app"},
-    {"id": "P3-2", "priority": "P3", "status": "done", "title": "Observability schema + rate-limit heavy metrics", "area": "monitoring"},
+    {"id": "P3-2", "priority": "P3", "status": "done", "title": "Observability rate-limit heavy metrics (schema partial)", "area": "monitoring"},
     {"id": "P3-3", "priority": "P3", "status": "done", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
 ]
 
