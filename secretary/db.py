@@ -343,6 +343,20 @@ def task_token_matches(config: dict[str, Any], meeting_id: int, task: str, token
     return (not cur) or cur == str(token)
 
 
+def _log_stale_task(config: dict[str, Any], meeting_id: int, task: str, token: str | None, action: str) -> None:
+    if not token:
+        return
+    try:
+        logger.warning("stale_task_ignored meeting=%s task=%s action=%s token=%s", meeting_id, task, action, str(token)[:8])
+    except Exception:
+        pass
+    try:
+        from .monitoring import log_metrics  # lazy import to avoid cycles
+        log_metrics(config, "stale_task_ignored", meeting_id=int(meeting_id), task=str(task), action=str(action), token=str(token)[:8])
+    except Exception:
+        pass
+
+
 def kv_set(config: dict[str, Any], key: str, value: str) -> None:
     with connect(config) as conn:
         conn.execute(
@@ -528,17 +542,21 @@ def claim_resummary(config: dict[str, Any]) -> dict[str, Any] | None:
         conn.close()
 
 
-def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> None:
+def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> bool:
     with connect(config) as conn:
         where = "id=?"
         vals: list[Any] = [now_iso(), meeting_id]
         if task_token:
             where += " AND (resummary_token=? OR resummary_token='')"
             vals.append(task_token)
-        conn.execute(
+        cur = conn.execute(
             f"UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE {where}",
             tuple(vals),
         )
+        ok = cur.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'resummary', task_token):
+        _log_stale_task(config, meeting_id, 'resummary', task_token, 'finish_resummary')
+    return ok
 
 
 def recover_processing(config: dict[str, Any]) -> int:
@@ -657,7 +675,10 @@ def replace_meeting_artifacts(
             where_upd += f" AND ({col}=? OR {col}='')"
             vals.append(task_token)
         cur = conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE {where_upd}", vals)
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
+        _log_stale_task(config, meeting_id, task, task_token, 'replace_meeting_artifacts')
+    return ok
 
 
 def save_transcription(
@@ -718,7 +739,10 @@ def save_summary(
             f"participants_manual=?, error=?, updated_at=? WHERE {where}",
             tuple(vals),
         )
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
+        _log_stale_task(config, meeting_id, task, task_token, 'save_summary')
+    return ok
 
 
 def finish_meeting(
@@ -739,7 +763,10 @@ def finish_meeting(
             "needs_resummary=0, force_process=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'finish_meeting')
+    return ok
 
 
 def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_token: str | None = None) -> bool:
@@ -754,7 +781,10 @@ def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_t
             "needs_resummary=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'mark_duplicate')
+    return ok
 
 
 def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type: str = "", task_token: str | None = None) -> bool:
@@ -769,7 +799,10 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type
             "needs_resummary=0, needs_diarization=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'fail_meeting')
+    return ok
 
 
 def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_token: str | None = None, task: str = "process") -> bool:
@@ -784,7 +817,10 @@ def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_t
             f"UPDATE meetings SET markdown_path=?, updated_at=? WHERE {where}",
             tuple(vals),
         )
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
+        _log_stale_task(config, meeting_id, task, task_token, 'set_markdown_path')
+    return ok
 
 
 def set_retry(config: dict[str, Any], meeting_id: int) -> bool:

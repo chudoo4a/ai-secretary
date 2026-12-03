@@ -19,14 +19,10 @@ from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
 from secretary.monitoring import log_metrics
 from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device
 from secretary.scanner import FolderScanner
-from secretary.utils import atomic_write_text
+from secretary.utils import atomic_write_text, now_iso
 
 logger = logging.getLogger("worker")
 os.umask(0o077)
-
-
-def now_iso() -> str:
-    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 class Heartbeat:
@@ -110,10 +106,69 @@ def guarded(label: str, action: Any) -> None:
 def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: str, progress: int, meeting_id: int | None = None) -> None:
     if heartbeat is not None:
         heartbeat.state["text"] = stage
+        if meeting_id is not None:
+            heartbeat.state["meeting_id"] = meeting_id
+        elif progress >= 100:
+            heartbeat.state["meeting_id"] = None
     db.kv_set(config, "worker_stage", stage)
     db.kv_set(config, "worker_progress", str(int(progress)))
     db.kv_set(config, "worker_progress_at", now_iso())
     db.kv_set(config, "worker_meeting_id", "" if meeting_id is None else str(meeting_id))
+
+
+def reconcile_artifacts(config: dict[str, Any]) -> dict[str, int]:
+    stats = {"checked": 0, "missing_markdown": 0, "stale_processing_tokens": 0, "stale_resummary_tokens": 0, "stale_diarization_tokens": 0}
+    try:
+        meetings = db.list_meetings(config, limit=5000)
+    except Exception:
+        logger.exception("reconcile: не удалось получить список встреч")
+        return stats
+    now = time.time()
+    proc_timeout = int(config.get("process_timeout_seconds", 7200) or 7200)
+    stale_after = max(300, proc_timeout + 300)
+    for m in meetings:
+        stats["checked"] += 1
+        mid = int(m.get("id") or 0)
+        status = str(m.get("status") or "")
+        md = str(m.get("markdown_path") or "").strip()
+        if status == "done" and md:
+            try:
+                if not Path(md).exists():
+                    stats["missing_markdown"] += 1
+                    logger.warning("reconcile: meeting #%s missing markdown %s", mid, md)
+            except Exception:
+                pass
+        try:
+            upd = datetime.fromisoformat(str(m.get("updated_at") or "")).timestamp()
+        except Exception:
+            upd = now
+        age = max(0, now - upd)
+        if int(m.get("needs_resummary") or 0) == 2 and age > stale_after:
+            stats["stale_resummary_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale resummary claim age=%ss", mid, int(age))
+            try:
+                with db.connect(config) as conn:
+                    conn.execute("UPDATE meetings SET needs_resummary=1, resummary_token='', updated_at=? WHERE id=? AND needs_resummary=2", (now_iso(), mid))
+            except Exception:
+                logger.exception("reconcile: failed to reset stale resummary #%s", mid)
+        if int(m.get("needs_diarization") or 0) == 2 and age > stale_after:
+            stats["stale_diarization_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale diarization claim age=%ss", mid, int(age))
+            try:
+                with db.connect(config) as conn:
+                    conn.execute("UPDATE meetings SET needs_diarization=1, diarization_token='', updated_at=? WHERE id=? AND needs_diarization=2", (now_iso(), mid))
+            except Exception:
+                logger.exception("reconcile: failed to reset stale diarization #%s", mid)
+        if status == "processing" and age > stale_after:
+            stats["stale_processing_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale processing age=%ss", mid, int(age))
+    if any(stats[k] for k in stats if k != "checked"):
+        try:
+            db.kv_set(config, "last_reconcile", json.dumps({**stats, "ts": now_iso()}, ensure_ascii=False))
+        except Exception:
+            pass
+        log_metrics(config, "reconcile_issues", **stats)
+    return stats
 
 
 def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], queue: Any) -> None:
@@ -368,7 +423,7 @@ def process_queue(
         done = db.get_meeting(config, int(meeting["id"]))
         tok = str(meeting.get("processing_token") or "")
         if tok and done and str(done.get("processing_token") or "") not in ("", tok):
-            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="process", token=tok[:8])
+            pass
         elif done and done.get("status") == "done":
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
@@ -441,7 +496,7 @@ def process_queue(
         errtxt = str((done or {}).get("error") or "")
         tok2 = str(meeting.get("diarization_token") or "")
         if tok2 and done and str(done.get("diarization_token") or "") not in ("", tok2):
-            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="diarize", token=tok2[:8])
+            pass
         elif done and status == "done" and nd == 1:
             db.kv_set(config, "worker_last_error", errtxt[:500])
             log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=errtxt[:500])
@@ -492,6 +547,7 @@ def run_once() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        reconcile_artifacts(config)
         apply_diarization_safety(config, source="run_once")
         scanner = FolderScanner()
         found = scanner.scan(config)
@@ -559,6 +615,9 @@ def run_forever() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        reconcile = guarded("reconcile", lambda: reconcile_artifacts(config))
+        if reconcile:
+            log_metrics(config, "reconcile_done", **{k: reconcile[k] for k in ("checked","missing_markdown","stale_processing_tokens","stale_resummary_tokens","stale_diarization_tokens") if k in reconcile})
         apply_diarization_safety(config, source="worker_start")
         log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl(), cuda_blocked=bool(db.kv_get(config, "diarization_cuda_blocked")))
         while not stop_event.is_set():

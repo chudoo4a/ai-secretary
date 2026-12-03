@@ -12,6 +12,10 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="microseconds")
+
 PASSWORD_PREFIX = "pbkdf2_sha256"
 PASSWORD_ITERATIONS = 260000
 

@@ -226,11 +226,23 @@ def _rotate_metrics_if_needed(path: Path, max_bytes: int = 10 * 1024 * 1024, kee
         logger.exception("Не удалось ротировать metrics.jsonl")
 
 
+_METRICS_LAST: dict[str, float] = {}
+
+
 def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, Any]:
+    include_torch = bool(fields.pop("include_torch", False))
+    now_m = time.monotonic()
+    mkey = f"{event}:{fields.get('meeting_id','')}:{fields.get('task','')}:{fields.get('stage','')}"
+    if include_torch and event in {"stage", "heartbeat", "subprocess_heartbeat"}:
+        last = _METRICS_LAST.get(mkey, 0.0)
+        if now_m - last < 15:
+            include_torch = False
+        else:
+            _METRICS_LAST[mkey] = now_m
     rec = collect_metrics(
         pid=fields.pop("pid", None),
         include_gpu=fields.pop("include_gpu", True),
-        include_torch=fields.pop("include_torch", False),
+        include_torch=include_torch,
     )
     rec["event"] = event
     rec.update(fields)
@@ -241,7 +253,6 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
             fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
         logger.exception("Не удалось записать metrics.jsonl")
-    # also log compact summary to worker.log
     try:
         gpu = rec.get("gpu", {}).get("gpus", [{}])
         g0 = gpu[0] if gpu else {}

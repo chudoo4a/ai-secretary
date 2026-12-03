@@ -87,15 +87,6 @@ def worker_age(status: dict[str, Any]) -> float | None:
     return (datetime.now().astimezone() - moment).total_seconds()
 
 
-def is_worker_running(status: dict[str, Any]) -> bool:
-    age = worker_age(status)
-    return (
-        age is not None
-        and age < 30
-        and status.get("state") not in ("", "Остановлен")
-    )
-
-
 def pid_is_worker(pid: int) -> bool:
     try:
         parts = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
@@ -104,9 +95,38 @@ def pid_is_worker(pid: int) -> bool:
     return any(b"worker.py" in part for part in parts)
 
 
+def worker_lock_active() -> bool:
+    lock_path = ROOT / ".worker.lock"
+    if not lock_path.exists():
+        return False
+    try:
+        import fcntl
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                return False
+            except OSError:
+                return True
+    except Exception:
+        return True
+
+
+def is_worker_running(status: dict[str, Any]) -> bool:
+    age = worker_age(status)
+    hb_ok = age is not None and age < 30 and status.get("state") not in ("", "Остановлен")
+    pid = status.get("pid")
+    try:
+        pid_i = int(pid) if pid else 0
+    except Exception:
+        pid_i = 0
+    pid_ok = pid_i > 0 and pid_is_worker(pid_i)
+    return hb_ok and pid_ok
+
+
 def start_worker() -> tuple[bool, str]:
     status = db.worker_status(load_config())
-    if is_worker_running(status):
+    if is_worker_running(status) or worker_lock_active():
         return False, "Обработчик уже работает"
     log_path = ROOT / "logs" / "worker.log"
     ensure_private_dir(log_path.parent)
@@ -187,12 +207,12 @@ IMPROVEMENT_PLAN = [
     {"id": "P1-2", "priority": "P1", "status": "done", "title": "test_review_fixes: хвостовые тесты в классе", "area": "tests"},
     {"id": "P1-3", "priority": "P1", "status": "done", "title": "reports delete: проверка пути внутри reports_dir", "area": "app/security"},
     {"id": "P1-4", "priority": "P1", "status": "done", "title": "merge_speakers: логирование file remap ошибок", "area": "db/merge"},
-    {"id": "P2-1", "priority": "P2", "status": "planned", "title": "Единый wrapper/audit token-guarded writes + stale_task_ignored", "area": "db/pipeline/worker"},
-    {"id": "P2-2", "priority": "P2", "status": "planned", "title": "Startup reconcile DB↔markdown/artifacts", "area": "worker/db"},
-    {"id": "P2-3", "priority": "P2", "status": "planned", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
+    {"id": "P2-1", "priority": "P2", "status": "done", "title": "Единый wrapper/audit token-guarded writes + stale_task_ignored", "area": "db/pipeline/worker"},
+    {"id": "P2-2", "priority": "P2", "status": "done", "title": "Startup reconcile DB↔markdown/artifacts", "area": "worker/db"},
+    {"id": "P2-3", "priority": "P2", "status": "done", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
     {"id": "P3-1", "priority": "P3", "status": "planned", "title": "Декомпозиция app.py на services/ui", "area": "app"},
-    {"id": "P3-2", "priority": "P3", "status": "planned", "title": "Observability schema + rate-limit heavy metrics", "area": "monitoring"},
-    {"id": "P3-3", "priority": "P3", "status": "planned", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
+    {"id": "P3-2", "priority": "P3", "status": "done", "title": "Observability schema + rate-limit heavy metrics", "area": "monitoring"},
+    {"id": "P3-3", "priority": "P3", "status": "done", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
 ]
 
 
@@ -1468,8 +1488,8 @@ def render_reports(config: dict[str, Any]) -> None:
                         continue
                     try:
                         pth.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        st.warning(f"Не удалось удалить файл отчёта {pth.name}: {exc}")
                 st.success(f"Отчёт {rid} удалён")
                 st.rerun()
         with row_l:
