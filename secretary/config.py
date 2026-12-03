@@ -28,6 +28,10 @@ DEFAULTS: dict[str, Any] = {
     "models_dir": str(ROOT / "models"),
     "db_path": str(ROOT / "secretary.db"),
     "language": "ru",
+    "asr_backend": "faster_whisper",
+    "gigaam_model": "v3_e2e_rnnt",
+    "gigaam_device": "auto",
+    "gigaam_download_root": "",
     "whisper_model": "medium",
     "whisper_device": "auto",
     "whisper_compute_type": "int8_float16",
@@ -145,6 +149,14 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise ConfigError(f"«{key}» должен быть каталогом")
 
     result["language"] = _as_text(result.get("language"), "language", allow_empty=True)
+    result["asr_backend"] = _as_text(result.get("asr_backend") or "faster_whisper", "asr_backend").lower()
+    if result["asr_backend"] not in {"faster_whisper", "gigaam"}:
+        raise ConfigError("«asr_backend» должен быть faster_whisper или gigaam")
+    result["gigaam_model"] = _as_text(result.get("gigaam_model") or "v3_e2e_rnnt", "gigaam_model")
+    result["gigaam_device"] = _as_text(result.get("gigaam_device") or "auto", "gigaam_device").lower()
+    if result["gigaam_device"] not in {"auto", "cpu", "cuda"}:
+        raise ConfigError("«gigaam_device» должен быть auto, cpu или cuda")
+    result["gigaam_download_root"] = _as_text(result.get("gigaam_download_root"), "gigaam_download_root", allow_empty=True)
     result["whisper_model"] = _as_text(result.get("whisper_model"), "whisper_model")
     result["whisper_device"] = _as_text(result.get("whisper_device"), "whisper_device")
     if result["whisper_device"] not in {"auto", "cuda", "cpu"}:

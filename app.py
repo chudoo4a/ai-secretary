@@ -1532,7 +1532,31 @@ def render_settings(config: dict[str, Any]) -> None:
         language = st.text_input(
             "Язык (пусто — автоопределение)",
             value=config.get("language", "ru"),
-            help="Код языка для Whisper, например ru/en. Пусто — автоопределение, но фиксированный язык обычно стабильнее.",
+            help="Код языка для ASR. Для GigaAM обычно ru; пусто — авто/по умолчанию backend.",
+        )
+        asr_backend = st.selectbox(
+            "ASR backend",
+            ["faster_whisper", "gigaam"],
+            index=["faster_whisper","gigaam"].index(str(config.get("asr_backend","faster_whisper")).lower())
+            if str(config.get("asr_backend","faster_whisper")).lower() in ["faster_whisper","gigaam"] else 0,
+            help="faster_whisper — текущий стабильный. GigaAM — экспериментальный (нужен пакет gigaam/torch/HF модели).",
+        )
+        gigaam_model = st.text_input(
+            "Модель GigaAM",
+            value=str(config.get("gigaam_model", "v3_e2e_rnnt")),
+            help="Напр. v3_e2e_rnnt, v3_rnnt, v4_rnnt. Используется при ASR backend=gigaam.",
+        )
+        gigaam_device = st.selectbox(
+            "Устройство GigaAM",
+            ["auto", "cpu", "cuda"],
+            index=["auto","cpu","cuda"].index(str(config.get("gigaam_device","auto")).lower())
+            if str(config.get("gigaam_device","auto")).lower() in ["auto","cpu","cuda"] else 0,
+            help="auto/cpu/cuda для GigaAM. В WSL CUDA по умолчанию блокируется safety-guard.",
+        )
+        gigaam_download_root = st.text_input(
+            "Кэш GigaAM (пусто=models/gigaam)",
+            value=str(config.get("gigaam_download_root", "")),
+            help="Папка для кэша GigaAM/HF. Пусто — <models_dir>/gigaam.",
         )
         whisper_model = st.text_input(
             "Модель Whisper",
@@ -1540,7 +1564,7 @@ def render_settings(config: dict[str, Any]) -> None:
             help="Качество/скорость распознавания: tiny/base/small быстрее; medium баланс; large-v3 точнее, но требует больше VRAM/RAM.",
         )
         whisper_device = st.selectbox(
-            "Устройство",
+            "Устройство Whisper",
             ["auto", "cuda", "cpu"],
             index=["auto", "cuda", "cpu"].index(config.get("whisper_device", "auto"))
             if config.get("whisper_device", "auto") in ["auto", "cuda", "cpu"]
@@ -1548,7 +1572,7 @@ def render_settings(config: dict[str, Any]) -> None:
             help="auto — выбрать GPU при наличии; cuda — принудительно GPU; cpu — надёжнее на слабой/занятой VRAM, но медленнее.",
         )
         whisper_compute_type = st.text_input(
-            "Тип вычислений",
+            "Тип вычислений Whisper",
             value=config.get("whisper_compute_type", "int8_float16"),
             help="Точность вычислений Whisper: int8_float16 экономит VRAM на GPU; int8 для CPU; float16/auto — точнее/тяжелее.",
         )
@@ -1778,6 +1802,10 @@ def render_settings(config: dict[str, Any]) -> None:
                     "db_path": raw_db_path,
                     "models_dir": models_dir.strip(),
                     "language": language.strip(),
+                    "asr_backend": asr_backend,
+                    "gigaam_model": gigaam_model.strip() or "v3_e2e_rnnt",
+                    "gigaam_device": gigaam_device,
+                    "gigaam_download_root": gigaam_download_root.strip(),
                     "whisper_model": whisper_model.strip(),
                     "whisper_device": whisper_device,
                     "whisper_compute_type": whisper_compute_type.strip(),

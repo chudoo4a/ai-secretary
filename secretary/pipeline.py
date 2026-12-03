@@ -6,12 +6,17 @@ import logging
 import math
 import os
 import tempfile
+import threading
+import time as _time
 import wave
 from pathlib import Path
 from typing import Any
 
 from . import db, llm
 from .monitoring import log_metrics
+
+_GIGAAM_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+_GIGAAM_MODEL_LOCK = threading.Lock()
 from .utils import (
     atomic_write_text,
     ensure_private_dir,
@@ -177,9 +182,161 @@ def pick_whisper_device(config: dict[str, Any], requested: str | None = None) ->
     return "cuda" if _torch_cuda_available() else "cpu"
 
 
-def transcribe(
-    config: dict[str, Any], audio: Any, force_cpu: bool = False
-) -> tuple[list[dict[str, Any]], str, str]:
+def pick_gigaam_device(config: dict[str, Any], requested: str | None = None) -> str:
+    req = str(requested if requested is not None else config.get("gigaam_device", "auto") or "auto").lower()
+    try:
+        if db.kv_get(config, "gigaam_cuda_blocked"):
+            logger.warning("GigaAM CUDA заблокирован safety-флагом; использую CPU")
+            return "cpu"
+    except Exception:
+        pass
+    if is_wsl() and req == "cuda" and not bool(config.get("diarization_allow_cuda_wsl", False)):
+        logger.warning("WSL + gigaam_device=cuda запрещён по умолчанию; использую CPU")
+        return "cpu"
+    if req == "cpu":
+        return "cpu"
+    if req == "cuda":
+        if _torch_cuda_available():
+            return "cuda"
+        logger.warning("Запрошен CUDA для GigaAM, но torch.cuda недоступен; использую CPU")
+        return "cpu"
+    return "cuda" if _torch_cuda_available() else "cpu"
+
+
+def _gigaam_download_root(config: dict[str, Any]) -> str:
+    root = str(config.get("gigaam_download_root") or "").strip()
+    if root:
+        p = ensure_private_dir(Path(root).expanduser())
+        return str(p)
+    return str(ensure_private_dir(Path(config.get("models_dir") or (Path.cwd()/"models")).expanduser() / "gigaam"))
+
+
+def _load_gigaam_model(config: dict[str, Any], device: str) -> Any:
+    model_name = str(config.get("gigaam_model") or "v3_e2e_rnnt").strip()
+    root = _gigaam_download_root(config)
+    key = (model_name, device, root)
+    with _GIGAAM_MODEL_LOCK:
+        cached = _GIGAAM_MODEL_CACHE.get(key)
+        if cached is not None:
+            return cached
+    os.environ.setdefault("GIGAAM_CACHE", root)
+    os.environ.setdefault("HF_HOME", str(ensure_private_dir(Path(config.get("models_dir") or (Path.cwd()/"models")).expanduser() / "hf")))
+    import gigaam
+    model = gigaam.load_model(model_name)
+    try:
+        import torch
+        if device == "cuda" and torch.cuda.is_available():
+            model = model.to("cuda")
+        else:
+            model = model.to("cpu")
+    except Exception:
+        pass
+    with _GIGAAM_MODEL_LOCK:
+        _GIGAAM_MODEL_CACHE[key] = model
+    return model
+
+
+def _normalize_gigaam_result(result: Any, offset: float) -> list[dict[str, Any]]:
+    segs: list[dict[str, Any]] = []
+    def _add(start: float, end: float, text: str) -> None:
+        t = str(text or "").strip()
+        if not t:
+            return
+        st = max(0.0, float(start) + offset)
+        en = max(st, float(end) + offset)
+        if en <= st:
+            en = st + 0.01
+        segs.append({"start": st, "end": en, "text": t, "speaker": ""})
+
+    if isinstance(result, str):
+        _add(0.0, 0.0, result)
+        return segs
+    if isinstance(result, dict):
+        # v4 dual-head: {e2e:{text,words,segments}, raw:{...}}
+        for head in ("e2e", "raw"):
+            if head in result and isinstance(result[head], dict):
+                res = result[head]
+                if isinstance(res.get("segments"), list) and res["segments"]:
+                    for seg in res["segments"]:
+                        if isinstance(seg, dict):
+                            _add(seg.get("start", 0.0), seg.get("end", seg.get("start", 0.0)), seg.get("text", ""))
+                        else:
+                            _add(getattr(seg, "start", 0.0), getattr(seg, "end", 0.0), getattr(seg, "text", ""))
+                    return segs
+                txt = res.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    _add(0.0, 0.0, txt)
+                    return segs
+        if isinstance(result.get("segments"), list) and result["segments"]:
+            for seg in result["segments"]:
+                if isinstance(seg, dict):
+                    _add(seg.get("start", 0.0), seg.get("end", seg.get("start", 0.0)), seg.get("text", ""))
+                else:
+                    _add(getattr(seg, "start", 0.0), getattr(seg, "end", 0.0), getattr(seg, "text", ""))
+            return segs
+        txt = result.get("text")
+        if isinstance(txt, str) and txt.strip():
+            _add(0.0, 0.0, txt)
+            return segs
+    if isinstance(result, list):
+        for seg in result:
+            if isinstance(seg, dict):
+                _add(seg.get("start", 0.0), seg.get("end", seg.get("start", 0.0)), seg.get("text", ""))
+            else:
+                _add(getattr(seg, "start", 0.0), getattr(seg, "end", 0.0), getattr(seg, "text", ""))
+        return segs
+    # object with segments/text attrs
+    seg_attr = getattr(result, "segments", None)
+    if isinstance(seg_attr, list) and seg_attr:
+        for seg in seg_attr:
+            _add(getattr(seg, "start", 0.0), getattr(seg, "end", 0.0), getattr(seg, "text", ""))
+        return segs
+    text_attr = getattr(result, "text", None)
+    if text_attr:
+        _add(0.0, 0.0, text_attr)
+    return segs
+
+
+def _transcribe_gigaam(config: dict[str, Any], audio: Any, force_cpu: bool = False) -> tuple[list[dict[str, Any]], str, str]:
+    device = "cpu" if force_cpu else pick_gigaam_device(config)
+    model = _load_gigaam_model(config, device)
+    # GigaAM expects path; write temp wav.
+    tmp_dir = ensure_private_dir(Path(config.get("models_dir") or (Path.cwd()/"models")).expanduser() / "tmp")
+    fd, tmp_path = tempfile.mkstemp(prefix="gigaam_", suffix=".wav", dir=str(tmp_dir))
+    os.close(fd)
+    tmp = Path(tmp_path)
+    try:
+        _write_wav(audio, tmp)
+        result = model.transcribe(str(tmp))
+        segs = _normalize_gigaam_result(result, 0.0)
+        if not segs and hasattr(model, "transcribe_longform"):
+            result = model.transcribe_longform(str(tmp))
+            segs = _normalize_gigaam_result(result, 0.0)
+        if not segs:
+            raise RuntimeError("GigaAM вернул пустой результат")
+        return segs, str(config.get("language") or "ru"), device
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def transcribe_audio(config: dict[str, Any], audio: Any, force_cpu: bool = False) -> tuple[list[dict[str, Any]], str, str]:
+    backend = str(config.get("asr_backend") or "faster_whisper").lower()
+    if backend == "gigaam":
+        try:
+            return _transcribe_gigaam(config, audio, force_cpu=force_cpu)
+        except Exception as exc:
+            logger.warning("GigaAM ASR ошибка (%s), fallback на faster-whisper", exc)
+            if is_wsl() or "cuda" in str(exc).lower():
+                try:
+                    db.kv_set(config, "gigaam_cuda_blocked", now_iso())
+                except Exception:
+                    pass
+            log_metrics(config, "asr_backend_fallback", backend="gigaam", error=str(exc)[:500])
+            # fallback to faster-whisper
+    # faster-whisper
     device = "cpu" if force_cpu else pick_whisper_device(config)
     compute_type = str(config.get("whisper_compute_type", "auto"))
     if device == "cpu":
@@ -203,6 +360,11 @@ def transcribe(
     except Exception:
         gc.collect()
         return _run_whisper(audio, config, "cpu", "float32")
+
+
+def transcribe(config: dict[str, Any], audio: Any, force_cpu: bool = False) -> tuple[list[dict[str, Any]], str, str]:
+    # Backward-compatible wrapper for tests/callers.
+    return transcribe_audio(config, audio, force_cpu=force_cpu)
 
 
 def is_wsl() -> bool:
@@ -968,11 +1130,13 @@ def process_meeting(
 
         force_cpu = bool(int((meeting or {}).get("cpu_fallback") or 0))
         if force_cpu:
-            logger.warning("Встреча #%s: принудительный CPU fallback для Whisper", meeting_id)
+            logger.warning("Встреча #%s: принудительный CPU fallback для ASR", meeting_id)
             log_metrics(config, "process_cpu_fallback", meeting_id=meeting_id, reason="cpu_fallback_flag")
         whisper_inflight = "whisper_gpu_inflight"
-        if transcribe_mocked or total_chunks == 1:
-            # compatibility/simple path: keeps existing behavior and test mocks working
+        backend = str(config.get("asr_backend") or "faster_whisper").lower()
+        gigaam_inflight = "gigaam_gpu_inflight"
+        if transcribe_mocked or total_chunks == 1 or backend == "gigaam":
+            # compatibility/simple path: also used for GigaAM chunked transcription
             for idx in range(total_chunks):
                 start_sample = idx * sr * CHUNK_SECONDS
                 end_sample = min(len(audio), (idx + 1) * sr * CHUNK_SECONDS)
@@ -980,11 +1144,16 @@ def process_meeting(
                 chunk_label = f"{idx + 1}/{total_chunks}"
                 p_base = 20 + int(45 * idx / max(total_chunks, 1))
                 report(f"Распознавание речи: часть {chunk_label}", p_base)
-                dev_try = "cpu" if force_cpu else pick_whisper_device(config)
+                if backend == "gigaam":
+                    dev_try = "cpu" if force_cpu else pick_gigaam_device(config)
+                    inflight_key = gigaam_inflight
+                else:
+                    dev_try = "cpu" if force_cpu else pick_whisper_device(config)
+                    inflight_key = whisper_inflight
                 if dev_try == "cuda":
-                    try: db.kv_set(config, whisper_inflight, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+                    try: db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "backend": backend}))
                     except Exception: pass
-                log_metrics(config, "transcribe_chunk_start", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, force_cpu=force_cpu, include_torch=True)
+                log_metrics(config, "transcribe_chunk_start", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, force_cpu=force_cpu, backend=backend, include_torch=True)
                 chunk_audio = audio[start_sample:end_sample]
                 try:
                     part_segments, language, used_device = transcribe(config, chunk_audio, force_cpu=force_cpu)
@@ -992,11 +1161,11 @@ def process_meeting(
                     part_segments, language, used_device = transcribe(config, chunk_audio)
                 finally:
                     try:
-                        if dev_try == "cuda" or is_wsl(): db.kv_delete(config, whisper_inflight)
+                        if dev_try == "cuda" or is_wsl(): db.kv_delete(config, inflight_key)
                     except Exception: pass
                 del chunk_audio
                 gc.collect()
-                log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
+                log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, asr_backend=backend, include_torch=True)
                 _append_part_segments(part_segments, offset, idx)
         else:
             device = "cpu" if force_cpu else pick_whisper_device(config)
@@ -1006,7 +1175,7 @@ def process_meeting(
             try:
                 try:
                     if device == "cuda":
-                        try: db.kv_set(config, whisper_inflight, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid()}))
+                        try: db.kv_set(config, whisper_inflight, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "backend": backend}))
                         except Exception: pass
                     whisper_model = _load_whisper_model(config, device, "int8" if force_cpu else compute_type)
                     used_device = device
