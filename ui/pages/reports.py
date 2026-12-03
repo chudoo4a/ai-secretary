@@ -7,11 +7,12 @@ from typing import Any
 
 import streamlit as st
 
-from secretary import db, llm, report_export
+from secretary import db, llm, pipeline, report_export, report_service
 from secretary.config import ROOT
-from secretary import report_service
 from secretary.ui_utils import clamped_int
-from secretary.utils import atomic_write_text, format_ts, secure_chmod, slugify
+from secretary.utils import atomic_write_text, ensure_private_dir, format_ts, secure_chmod, slugify
+
+from .chat import REPORT_INSTRUCTIONS, context_block, search_context, source_details
 
 
 def render_reports(config: dict[str, Any]) -> None:
