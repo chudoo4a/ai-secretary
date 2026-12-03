@@ -207,10 +207,10 @@ IMPROVEMENT_PLAN = [
     {"id": "P1-2", "priority": "P1", "status": "done", "title": "test_review_fixes: хвостовые тесты в классе", "area": "tests"},
     {"id": "P1-3", "priority": "P1", "status": "done", "title": "reports delete: проверка пути внутри reports_dir", "area": "app/security"},
     {"id": "P1-4", "priority": "P1", "status": "done", "title": "merge_speakers: логирование file remap ошибок", "area": "db/merge"},
-    {"id": "P2-1", "priority": "P2", "status": "done", "title": "Единый wrapper/audit token-guarded writes + stale_task_ignored", "area": "db/pipeline/worker"},
-    {"id": "P2-2", "priority": "P2", "status": "done", "title": "Startup reconcile DB↔markdown/artifacts", "area": "worker/db"},
+    {"id": "P2-1", "priority": "P2", "status": "done", "title": "Token-guarded writes + stale_task_ignored + guarded_task_update helper", "area": "db/pipeline/worker"},
+    {"id": "P2-2", "priority": "P2", "status": "done", "title": "Startup reconcile DB↔markdown/artifacts + markdown repair", "area": "worker/db"},
     {"id": "P2-3", "priority": "P2", "status": "done", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
-    {"id": "P3-1", "priority": "P3", "status": "planned", "title": "Декомпозиция app.py на services/ui (отложено: большой рефакторинг)", "area": "app"},
+    {"id": "P3-1", "priority": "P3", "status": "planned", "title": "Декомпозиция app.py на services/ui (отложено, план готов)", "area": "app"},
     {"id": "P3-2", "priority": "P3", "status": "done", "title": "Observability rate-limit heavy metrics (schema partial)", "area": "monitoring"},
     {"id": "P3-3", "priority": "P3", "status": "done", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
 ]

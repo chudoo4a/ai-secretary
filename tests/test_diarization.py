@@ -76,7 +76,7 @@ class DiarizationTests(unittest.TestCase):
              mock.patch.object(pipeline, "transcribe", return_value=([{"start":0.0,"end":1.0,"speaker":"","text":"hi"}], "ru", "cpu")), \
              mock.patch.object(pipeline, "summarize_segments", return_value={"markdown":"## S","decisions":[],"tasks":[],"participants":[]}), \
              mock.patch.object(pipeline, "_add_embeddings"), \
-             mock.patch.object(pipeline, "write_markdown", return_value="m.md"), \
+             mock.patch.object(pipeline, "write_markdown", return_value=str(Path(self.cfg["library_dir"]) / "m.md")), \
              mock.patch.object(pipeline, "diarize", side_effect=AssertionError("should not diarize inline")):
             pipeline.process_meeting(self.cfg, meeting)
         m = db.get_meeting(self.cfg, mid)

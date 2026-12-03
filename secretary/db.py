@@ -357,6 +357,22 @@ def _log_stale_task(config: dict[str, Any], meeting_id: int, task: str, token: s
         pass
 
 
+def guarded_task_update(config: dict[str, Any], meeting_id: int, task: str, token: str | None, action: str, query: str, vals: list[Any]) -> bool:
+    """Execute an UPDATE with optional token guard and stale-task logging."""
+    q = query
+    v = list(vals)
+    if token:
+        col = _task_token_col(task)
+        q += f" AND ({col}=? OR {col}='')"
+        v.append(token)
+    with connect(config) as conn:
+        cur = conn.execute(q, tuple(v))
+        ok = cur.rowcount > 0
+    if not ok and token and not task_token_matches(config, meeting_id, task, token):
+        _log_stale_task(config, meeting_id, task, token, action)
+    return ok
+
+
 def kv_set(config: dict[str, Any], key: str, value: str) -> None:
     with connect(config) as conn:
         conn.execute(
@@ -543,20 +559,11 @@ def claim_resummary(config: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> bool:
-    with connect(config) as conn:
-        where = "id=?"
-        vals: list[Any] = [now_iso(), meeting_id]
-        if task_token:
-            where += " AND (resummary_token=? OR resummary_token='')"
-            vals.append(task_token)
-        cur = conn.execute(
-            f"UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE {where}",
-            tuple(vals),
-        )
-        ok = cur.rowcount > 0
-    if not ok and task_token and not task_token_matches(config, meeting_id, 'resummary', task_token):
-        _log_stale_task(config, meeting_id, 'resummary', task_token, 'finish_resummary')
-    return ok
+    return guarded_task_update(
+        config, meeting_id, 'resummary', task_token, 'finish_resummary',
+        "UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE id=?",
+        [now_iso(), meeting_id],
+    )
 
 
 def recover_processing(config: dict[str, Any]) -> int:
@@ -752,6 +759,10 @@ def finish_meeting(
     error: str | None = None,
     task_token: str | None = None,
 ) -> bool:
+    lib_root = config.get("library_dir") or (ROOT / "library")
+    if markdown_path and not _path_under_root(markdown_path, lib_root):
+        logger.warning("finish_meeting rejected outside library_dir meeting=%s path=%s", meeting_id, markdown_path)
+        return False
     with connect(config) as conn:
         where = "id=? AND status IN ('processing', 'done')"
         vals: list[Any] = [markdown_path, error, now_iso(), now_iso(), meeting_id]
@@ -815,26 +826,15 @@ def _path_under_root(path: str | Path, root: str | Path) -> bool:
 
 
 def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_token: str | None = None, task: str = "process") -> bool:
-    # safety: markdown should live under library_dir
     lib_root = config.get("library_dir") or (ROOT / "library")
     if path and not _path_under_root(path, lib_root):
         logger.warning("set_markdown_path rejected outside library_dir meeting=%s path=%s", meeting_id, path)
         return False
-    with connect(config) as conn:
-        where = "id=?"
-        vals: list[Any] = [path, now_iso(), meeting_id]
-        if task_token:
-            col = _task_token_col(task)
-            where += f" AND ({col}=? OR {col}='')"
-            vals.append(task_token)
-        cur = conn.execute(
-            f"UPDATE meetings SET markdown_path=?, updated_at=? WHERE {where}",
-            tuple(vals),
-        )
-        ok = cur.rowcount > 0
-    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
-        _log_stale_task(config, meeting_id, task, task_token, 'set_markdown_path')
-    return ok
+    return guarded_task_update(
+        config, meeting_id, task, task_token, 'set_markdown_path',
+        "UPDATE meetings SET markdown_path=?, updated_at=? WHERE id=?",
+        [path, now_iso(), meeting_id],
+    )
 
 
 def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
@@ -1367,6 +1367,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
     """Move samples from source speaker into target speaker and delete source.
 
     Target must have manually set FIO (not auto-created "Новый спикер...").
+    DB changes committed before filesystem remap; file errors are logged/returned.
     """
     if int(source_speaker_id) == int(target_speaker_id):
         raise ValueError("Нельзя объединить спикера с самим собой")
@@ -1377,9 +1378,15 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
     tgt_name = str(tgt.get("full_name") or "").strip()
     if not tgt_name or tgt_name.lower().startswith("новый спикер"):
         raise ValueError("Целевой спикер должен иметь вручную указанное ФИО")
+
+    file_errors: list[str] = []
+    sample_moves: list[tuple[Path, Path, int]] = []
+    markdown_remaps: list[tuple[Path, int]] = []
     moved_samples = 0
+    affected_meeting_ids: list[int] = []
+    src_name = str(src.get("full_name") or "").strip()
+
     with connect(config) as conn:
-        file_errors: list[str] = []
         src_samples = conn.execute(
             "SELECT id, file_path FROM speaker_samples WHERE speaker_id=? ORDER BY id",
             (int(source_speaker_id),),
@@ -1391,38 +1398,32 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
             if old.exists():
                 samples_dir = speaker_samples_dir(config)
                 new_name = f"speaker_{int(target_speaker_id)}_{old.name}"
-                # avoid collisions
                 candidate = samples_dir / new_name
                 if candidate.exists() and candidate.resolve() != old.resolve():
                     stem, suffix = candidate.stem, candidate.suffix
                     candidate = samples_dir / f"{stem}_{int(row['id'])}{suffix}"
                 if candidate.resolve() != old.resolve():
                     candidate.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        old.replace(candidate)
-                        secure_chmod(candidate, 0o600)
-                        new_path = str(candidate)
-                    except Exception:
-                        file_errors.append(f"sample:{row['id']}")
-                        logger.warning("merge_speakers: не удалось переместить sample #%s", row["id"], exc_info=True)
+                    sample_moves.append((old, candidate, int(row["id"])))
+                    new_path = str(candidate)
             conn.execute(
                 "UPDATE speaker_samples SET speaker_id=?, file_path=? WHERE id=?",
                 (int(target_speaker_id), new_path, int(row["id"])),
             )
             moved_samples += 1
         conn.execute("DELETE FROM speaker_samples WHERE speaker_id=?", (int(source_speaker_id),))
-        src_name = str(src.get("full_name") or "").strip()
         conn.execute("DELETE FROM speakers WHERE id=?", (int(source_speaker_id),))
         conn.execute("UPDATE speakers SET updated_at=? WHERE id=?", (now_iso(), int(target_speaker_id)))
-        # Propagate display-name mapping in meetings JSON fields.
-        affected_meeting_ids: list[int] = []
+
         if src_name and src_name != tgt_name:
-            rows = conn.execute("SELECT id, speaker_names, speaker_names_manual, participants, participants_llm, markdown_path, status FROM meetings").fetchall()
+            rows = conn.execute(
+                "SELECT id, speaker_names, speaker_names_manual, participants, participants_llm, markdown_path, status FROM meetings"
+            ).fetchall()
             for r in rows:
                 changed = False
-                # also detect in segments/chunks for deterministic remap
                 seg_hit = conn.execute("SELECT 1 FROM segments WHERE meeting_id=? AND speaker=? LIMIT 1", (int(r["id"]), src_name)).fetchone()
                 chunk_hit = conn.execute("SELECT 1 FROM chunks WHERE meeting_id=? AND text LIKE ? LIMIT 1", (int(r["id"]), f"%[{src_name}]%")).fetchone()
+
                 def _replace_map(raw):
                     nonlocal changed
                     try:
@@ -1432,13 +1433,14 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                     if not isinstance(obj, dict):
                         return raw
                     new_obj = {}
-                    for k,v in obj.items():
+                    for k, v in obj.items():
                         vs = str(v or "").strip()
                         if vs == src_name:
                             new_obj[k] = tgt_name; changed = True
                         else:
                             new_obj[k] = v
                     return json.dumps(new_obj, ensure_ascii=False)
+
                 def _replace_list(raw):
                     nonlocal changed
                     try:
@@ -1455,6 +1457,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                         if vs and vs not in seen:
                             seen.add(vs); out.append(vs)
                     return json.dumps(out, ensure_ascii=False)
+
                 sn=_replace_map(r["speaker_names"])
                 snm=_replace_map(r["speaker_names_manual"])
                 p=_replace_list(r["participants"])
@@ -1462,15 +1465,20 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                 if changed or seg_hit or chunk_hit:
                     affected_meeting_ids.append(int(r["id"]))
                     if changed:
-                        conn.execute("UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
-                                     (sn,snm,p,pl,now_iso(), int(r["id"])))
-                    # deterministic artifact remap (no LLM resummary)
+                        conn.execute(
+                            "UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
+                            (sn,snm,p,pl,now_iso(), int(r["id"])),
+                        )
                     conn.execute("UPDATE segments SET speaker=? WHERE meeting_id=? AND speaker=?", (tgt_name, int(r["id"]), src_name))
-                    conn.execute("UPDATE chunks SET text=REPLACE(text, ?, ?), speaker=CASE WHEN speaker=? THEN ? ELSE speaker END WHERE meeting_id=? AND (text LIKE ? OR speaker=?)",
-                                 (f"[{src_name}]", f"[{tgt_name}]", src_name, tgt_name, int(r["id"]), f"%[{src_name}]%", src_name))
-                    # deterministic transcript remap (no LLM summary regeneration)
+                    conn.execute(
+                        "UPDATE chunks SET text=REPLACE(text, ?, ?), speaker=CASE WHEN speaker=? THEN ? ELSE speaker END WHERE meeting_id=? AND (text LIKE ? OR speaker=?)",
+                        (f"[{src_name}]", f"[{tgt_name}]", src_name, tgt_name, int(r["id"]), f"%[{src_name}]%", src_name),
+                    )
                     try:
-                        segs = conn.execute("SELECT start_sec, speaker, text FROM segments WHERE meeting_id=? ORDER BY start_sec,id", (int(r["id"]),)).fetchall()
+                        segs = conn.execute(
+                            "SELECT start_sec, speaker, text FROM segments WHERE meeting_id=? ORDER BY start_sec,id",
+                            (int(r["id"]),),
+                        ).fetchall()
                         if segs:
                             from .utils import format_ts as _format_ts
                             lines=[]
@@ -1487,30 +1495,40 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                             new_transcript = "\n".join(lines).strip() + "\n"
                             conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (new_transcript, now_iso(), int(r["id"])))
                     except Exception:
-                        pass
-                    # Policy A: summary/decisions/tasks/embeddings are not regenerated; mark potential staleness in logs only.
+                        logger.warning("merge_speakers: transcript remap failed meeting #%s", r["id"], exc_info=True)
                     try:
                         logger.info("Merge remap: meeting #%s updated (segments/chunks/transcript/markdown); summary/embeddings unchanged", r["id"])
                     except Exception:
                         pass
-                    # file remap best-effort
-                    for pth_key in ("markdown_path",):
-                        pth = str(r[pth_key] or "").strip()
-                        if not pth: continue
+                    pth = str(r["markdown_path"] or "").strip()
+                    if pth:
                         pp = Path(pth)
-                        if not pp.exists(): continue
-                        try:
-                            txt = pp.read_text(encoding='utf-8', errors='replace')
-                            new_txt = txt.replace(f"[{src_name}]", f"[{tgt_name}]").replace(f"- {src_name}", f"- {tgt_name}")
-                            new_txt = new_txt.replace(f" {src_name}: ", f" {tgt_name}: ")
-                            if new_txt.startswith(src_name + ": "):
-                                new_txt = tgt_name + ": " + new_txt[len(src_name)+2:]
-                            new_txt = new_txt.replace("\n" + src_name + ": ", "\n" + tgt_name + ": ")
-                            if new_txt != txt:
-                                pp.write_text(new_txt, encoding='utf-8')
-                        except Exception:
-                            file_errors.append(f"markdown:{r['id']}")
-                            logger.warning("merge_speakers: не удалось обновить markdown %s для встречи #%s", pth, r["id"], exc_info=True)
+                        if pp.exists():
+                            markdown_remaps.append((pp, int(r["id"])))
+
+    # FS after DB commit
+    for old, candidate, sid in sample_moves:
+        try:
+            if old.exists():
+                old.replace(candidate)
+                secure_chmod(candidate, 0o600)
+        except Exception:
+            file_errors.append(f"sample:{sid}")
+            logger.warning("merge_speakers: не удалось переместить sample #%s", sid, exc_info=True)
+    for pp, mid in markdown_remaps:
+        try:
+            txt = pp.read_text(encoding='utf-8', errors='replace')
+            new_txt = txt.replace(f"[{src_name}]", f"[{tgt_name}]").replace(f"- {src_name}", f"- {tgt_name}")
+            new_txt = new_txt.replace(f" {src_name}: ", f" {tgt_name}: ")
+            if new_txt.startswith(src_name + ": "):
+                new_txt = tgt_name + ": " + new_txt[len(src_name)+2:]
+            new_txt = new_txt.replace("\n" + src_name + ": ", "\n" + tgt_name + ": ")
+            if new_txt != txt:
+                pp.write_text(new_txt, encoding='utf-8')
+        except Exception:
+            file_errors.append(f"markdown:{mid}")
+            logger.warning("merge_speakers: не удалось обновить markdown %s для встречи #%s", pp, mid, exc_info=True)
+
     return {
         "source_id": int(source_speaker_id),
         "target_id": int(target_speaker_id),

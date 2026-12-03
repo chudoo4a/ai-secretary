@@ -84,7 +84,7 @@ class ReviewFixTests(unittest.TestCase):
             conn.execute("UPDATE meetings SET status='queued', processing_token='' WHERE id=?", (mid,))
         m2=db.claim_next_queued(self.cfg)
         self.assertNotEqual(m['processing_token'], m2['processing_token'])
-        ok=db.finish_meeting(self.cfg, mid, str(Path(self.cfg['reports_dir'])/'x.md'), None, task_token=m['processing_token'])
+        p=str(Path(self.cfg['library_dir'])/'x.md'); Path(p).write_text('x',encoding='utf-8'); ok=db.finish_meeting(self.cfg, mid, p, None, task_token=m['processing_token'])
         self.assertFalse(ok)
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur['status'], 'processing')
@@ -158,7 +158,7 @@ class ReviewFixTests(unittest.TestCase):
         with db.connect(self.cfg) as conn:
             conn.execute("UPDATE meetings SET status='queued', processing_token='', markdown_path='new.md' WHERE id=?", (mid,))
         m2=db.claim_next_queued(self.cfg)
-        ok=db.set_markdown_path(self.cfg, mid, 'old.md', task_token=m['processing_token'], task='process')
+        oldp=str(Path(self.cfg['library_dir'])/'old.md'); newp=str(Path(self.cfg['library_dir'])/'new.md'); Path(newp).write_text('n',encoding='utf-8'); ok=db.set_markdown_path(self.cfg, mid, oldp, task_token=m['processing_token'], task='process')
         self.assertFalse(ok)
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur.get('markdown_path'), 'new.md')

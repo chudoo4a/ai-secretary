@@ -268,7 +268,7 @@ class CoreTests(unittest.TestCase):
         db.update_file_info(self.config, meeting_id, "hash-1")
         self.assertIsNone(db.find_done_by_hash(self.config, "hash-1", 0))
         db.claim_next_queued(self.config)
-        db.finish_meeting(self.config, meeting_id, "/tmp/markdown.md")
+        md=Path(self.config["library_dir"])/"markdown.md"; md.write_text("x",encoding="utf-8"); db.finish_meeting(self.config, meeting_id, str(md))
         found = db.find_done_by_hash(self.config, "hash-1", 0)
         self.assertIsNotNone(found)
         self.assertEqual(found["id"], meeting_id)

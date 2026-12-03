@@ -117,7 +117,7 @@ def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: st
 
 
 def reconcile_artifacts(config: dict[str, Any]) -> dict[str, int]:
-    stats = {"checked": 0, "missing_markdown": 0, "stale_processing_tokens": 0, "stale_resummary_tokens": 0, "stale_diarization_tokens": 0}
+    stats = {"checked": 0, "missing_markdown": 0, "markdown_repaired": 0, "stale_processing_tokens": 0, "stale_resummary_tokens": 0, "stale_diarization_tokens": 0}
     try:
         meetings = db.list_meetings(config, limit=5000)
     except Exception:
@@ -133,11 +133,24 @@ def reconcile_artifacts(config: dict[str, Any]) -> dict[str, int]:
         md = str(m.get("markdown_path") or "").strip()
         if status == "done" and md:
             try:
-                if not Path(md).exists():
+                md_path = Path(md)
+                lib_root = Path(config.get("library_dir") or (ROOT / "library")).expanduser().resolve()
+                if not md_path.exists() or not md_path.is_file():
                     stats["missing_markdown"] += 1
                     logger.warning("reconcile: meeting #%s missing markdown %s", mid, md)
+                    # best-effort repair: regenerate markdown from DB if inside library
+                    try:
+                        from secretary import pipeline
+                        candidate = md_path
+                        if not str(candidate).strip() or not candidate.expanduser().resolve().is_relative_to(lib_root):
+                            candidate = pipeline.resolve_markdown_path(config, m)
+                        pipeline.write_markdown(config, mid, path_override=candidate)
+                        stats["markdown_repaired"] += 1
+                        logger.info("reconcile: repaired markdown for meeting #%s -> %s", mid, candidate)
+                    except Exception:
+                        logger.exception("reconcile: markdown repair failed for meeting #%s", mid)
             except Exception:
-                pass
+                logger.exception("reconcile: markdown check failed for meeting #%s", mid)
         try:
             upd = datetime.fromisoformat(str(m.get("updated_at") or "")).timestamp()
         except Exception:
