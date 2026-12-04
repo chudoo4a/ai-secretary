@@ -43,7 +43,20 @@ def render_overview(config: dict[str, Any]) -> None:
 
     st.subheader("Последние встречи")
     if recent:
-        st.dataframe(meetings_frame(recent), hide_index=True, width="stretch")
+        for m in recent:
+            mid = int(m["id"])
+            title = m.get("title") or m["file_name"]
+            status = status_label(str(m.get("status") or ""))
+            date = m.get("meeting_date") or "—"
+            c1, c2, c3 = st.columns([5, 2, 1])
+            with c1:
+                st.caption(f"{date} · {status}")
+                if st.button(title, key=f"overview_open_{mid}", use_container_width=True):
+                    st.session_state["library_selected_id"] = mid
+                    st.session_state["pending_nav_page"] = "Библиотека"
+                    st.rerun()
+            c2.write(m.get("project") or "—")
+            c3.write(human_size(int(m.get("file_size") or 0)))
     else:
         st.caption("Пока нет обработанных встреч.")
 

@@ -13,32 +13,6 @@ from secretary.utils import auth_fingerprint, verify_password
 
 PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Чат", "Отчёты", "Настройки"]
 
-IMPROVEMENT_PLAN = [
-    {"id": "P1-1", "priority": "P1", "status": "done", "title": "merge_speakers: dead return + контракт", "area": "db/merge"},
-    {"id": "P1-2", "priority": "P1", "status": "done", "title": "test_review_fixes: хвостовые тесты в классе", "area": "tests"},
-    {"id": "P1-3", "priority": "P1", "status": "done", "title": "reports delete: проверка пути внутри reports_dir", "area": "app/security"},
-    {"id": "P1-4", "priority": "P1", "status": "done", "title": "merge_speakers: логирование file remap ошибок", "area": "db/merge"},
-    {"id": "P2-1", "priority": "P2", "status": "done", "title": "Token-guarded writes + stale_task_ignored + guarded_task_update helper", "area": "db/pipeline/worker"},
-    {"id": "P2-2", "priority": "P2", "status": "done", "title": "Startup reconcile DB↔markdown/artifacts + markdown repair", "area": "worker/db"},
-    {"id": "P2-3", "priority": "P2", "status": "done", "title": "Единый worker lifecycle authority", "area": "app/run/worker"},
-    {"id": "P3-1", "priority": "P3", "status": "done", "title": "Декомпозиция app.py на services/ui (bootstrap+pages+services)", "area": "app"},
-    {"id": "P3-2", "priority": "P3", "status": "done", "title": "Observability rate-limit heavy metrics (schema partial)", "area": "monitoring"},
-    {"id": "P3-3", "priority": "P3", "status": "done", "title": "Стандартизировать timestamps и сузить data-path exceptions", "area": "repo"},
-]
-
-
-def _render_plan_sidebar() -> None:
-    with st.sidebar.expander("План доработок (сводный)", expanded=True):
-        done = sum(1 for x in IMPROVEMENT_PLAN if x["status"] == "done")
-        total = len(IMPROVEMENT_PLAN)
-        st.caption(f"Выполнено: {done}/{total}")
-        st.progress(done / total if total else 1.0)
-        for item in IMPROVEMENT_PLAN:
-            mark = "✅" if item["status"] == "done" else "⏳" if item["status"] == "in_progress" else "⬜"
-            st.write(f"{mark} **{item['id']}** [{item['priority']}] {item['title']}")
-            st.caption(item["area"])
-
-
 def check_password(config: dict[str, Any]) -> None:
     expected = auth_fingerprint(str(config.get("ui_password") or ""))
     if st.session_state.get("auth_fingerprint") != expected:
@@ -71,10 +45,12 @@ def render_sidebar(config: dict[str, Any]) -> str:
     from .pages.library import render_library_tree_sidebar
 
     st.sidebar.title("ИИ-секретарь")
+    pending = st.session_state.pop("pending_nav_page", None)
+    if pending in PAGES:
+        st.session_state["nav_page"] = pending
     if "nav_page" not in st.session_state or st.session_state["nav_page"] not in PAGES:
         st.session_state["nav_page"] = PAGES[0]
     page = st.sidebar.radio("Раздел", PAGES, key="nav_page", label_visibility="collapsed")
-    _render_plan_sidebar()
     stats = db.stats(config)
     if page in ("Обзор", "Очередь"):
         status = db.worker_status(config)
