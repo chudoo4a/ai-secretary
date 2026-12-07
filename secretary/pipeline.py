@@ -1231,64 +1231,97 @@ def process_meeting(
             return
         segments = db.get_segments(config, meeting_id)
         summary_error = None
-        try:
-            report("Формирование конспекта", 85)
-            logger.info("Формирую конспект моделью %s", config["llm_model"])
-            curm = db.get_meeting(config, meeting_id) or meeting
-            try:
-                speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
-            except Exception:
-                speaker_names_map = {}
-            summary = summarize_segments(config, segments, speaker_names_map, curm)
-            participants = merge_participants_with_speakers(
-                summary.get("participants", []),
-                curm,
-                segments,
-            )
-            summary["participants"] = participants
+        if diarization_deferred:
+            report("Сохранение результата", 95)
+            pending_note = "Конспект будет сформирован после диаризации и расстановки спикеров."
+            warnings.append(pending_note)
+            existing = db.get_meeting(config, meeting_id) or {}
+            decisions = json.loads(existing.get("decisions") or "[]")
+            tasks = json.loads(existing.get("tasks") or "[]")
+            participants = json.loads(existing.get("participants") or "[]")
             db.save_summary(
                 config,
                 meeting_id,
-                summary["markdown"],
-                summary["decisions"],
-                summary["tasks"],
+                pending_note,
+                decisions,
+                tasks,
                 participants,
+                error="; ".join(warnings) if warnings else pending_note,
                 task_token=str(meeting.get("processing_token") or "") or None,
                 task="process",
             )
-        except Exception as exc:
-            logger.exception("Не удалось сформировать конспект")
-            summary_error = f"Конспект не сформирован: {exc}"
-            warnings.append(summary_error)
-            existing = db.get_meeting(config, meeting_id)
-            if existing is not None:
-                decisions = json.loads(existing.get("decisions") or "[]")
-                tasks = json.loads(existing.get("tasks") or "[]")
-                participants = json.loads(existing.get("participants") or "[]")
+            markdown_path = write_markdown(
+                config,
+                meeting_id,
+                status_override="done",
+                task_token=str(meeting.get("processing_token") or "") or None,
+                task="process",
+            )
+            db.finish_meeting(
+                config,
+                meeting_id,
+                markdown_path,
+                "; ".join(warnings) if warnings else None,
+                task_token=str(meeting.get("processing_token") or "") or None,
+            )
+            queued = db.set_needs_diarization(config, meeting_id)
+            if queued:
+                logger.info("Встреча #%s поставлена в очередь диаризации (конспект отложен)", meeting_id)
+        else:
+            try:
+                report("Формирование конспекта", 85)
+                logger.info("Формирую конспект моделью %s", config["llm_model"])
+                curm = db.get_meeting(config, meeting_id) or meeting
+                try:
+                    speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
+                except Exception:
+                    speaker_names_map = {}
+                summary = summarize_segments(config, segments, speaker_names_map, curm)
+                participants = merge_participants_with_speakers(
+                    summary.get("participants", []),
+                    curm,
+                    segments,
+                )
+                summary["participants"] = participants
                 db.save_summary(
                     config,
                     meeting_id,
-                    existing.get("summary") or "",
-                    decisions,
-                    tasks,
+                    summary["markdown"],
+                    summary["decisions"],
+                    summary["tasks"],
                     participants,
-                    error=summary_error,
                     task_token=str(meeting.get("processing_token") or "") or None,
                     task="process",
                 )
-        report("Сохранение результата", 95)
-        markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("processing_token") or "") or None, task="process")
-        db.finish_meeting(
-            config,
-            meeting_id,
-            markdown_path,
-            "; ".join(warnings) if warnings else None,
-            task_token=str(meeting.get("processing_token") or "") or None,
-        )
-        if diarization_deferred:
-            queued = db.set_needs_diarization(config, meeting_id)
-            if queued:
-                logger.info("Встреча #%s поставлена в очередь диаризации", meeting_id)
+            except Exception as exc:
+                logger.exception("Не удалось сформировать конспект")
+                summary_error = f"Конспект не сформирован: {exc}"
+                warnings.append(summary_error)
+                existing = db.get_meeting(config, meeting_id)
+                if existing is not None:
+                    decisions = json.loads(existing.get("decisions") or "[]")
+                    tasks = json.loads(existing.get("tasks") or "[]")
+                    participants = json.loads(existing.get("participants") or "[]")
+                    db.save_summary(
+                        config,
+                        meeting_id,
+                        existing.get("summary") or "",
+                        decisions,
+                        tasks,
+                        participants,
+                        error=summary_error,
+                        task_token=str(meeting.get("processing_token") or "") or None,
+                        task="process",
+                    )
+            report("Сохранение результата", 95)
+            markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("processing_token") or "") or None, task="process")
+            db.finish_meeting(
+                config,
+                meeting_id,
+                markdown_path,
+                "; ".join(warnings) if warnings else None,
+                task_token=str(meeting.get("processing_token") or "") or None,
+            )
         report("Готово", 100)
         logger.info("Готово: %s (устройство %s)", source.name, used_device)
     except Exception as exc:
