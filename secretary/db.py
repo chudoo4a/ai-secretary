@@ -586,7 +586,9 @@ def recover_processing(config: dict[str, Any]) -> int:
         blocked = conn.execute("SELECT 1 FROM kv WHERE key='diarization_cuda_blocked'").fetchone() is not None
         if inflight or blocked:
             conn.execute(
-                "UPDATE meetings SET needs_diarization=0, diarization_token='', error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
+                "UPDATE meetings SET needs_diarization=0, diarization_token='', "
+                "needs_resummary=CASE WHEN needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
                 "WHERE needs_diarization=2 AND status='done'",
                 ("Диаризация CUDA заблокирована после предыдущего сбоя/hang; запустите вручную на CPU.", now_iso()),
             )
@@ -903,12 +905,25 @@ def claim_diarization(config: dict[str, Any]) -> dict[str, Any] | None:
         conn.close()
 
 
-def finish_diarization(config: dict[str, Any], meeting_id: int) -> None:
+def fail_diarization(
+    config: dict[str, Any],
+    meeting_id: int,
+    error: str,
+    token: str | None = None,
+) -> bool:
+    """Терминальный сбой диаризации: снять клейм и поставить пересборку конспекта.
+
+    needs_resummary ставится в той же транзакции, чтобы placeholder-конспект
+    не остался навсегда (см. process_meeting с diarization_deferred).
+    """
     with connect(config) as conn:
-        conn.execute(
-            "UPDATE meetings SET needs_diarization=0, updated_at=? WHERE id=?",
-            (now_iso(), meeting_id),
+        cursor = conn.execute(
+            "UPDATE meetings SET needs_diarization=0, diarization_token='', error=?, "
+            "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+            "updated_at=? WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+            (str(error)[:5000], now_iso(), meeting_id, token or ""),
         )
+        return cursor.rowcount > 0
 
 
 def list_meetings(

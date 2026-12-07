@@ -11,7 +11,6 @@ from secretary import db
 from secretary.ui_utils import human_size
 from secretary.utils import format_ts, status_label
 from secretary.worker_service import is_worker_running
-from .common import meeting_label, meetings_frame
 
 
 def _queue_live(config: dict[str, Any]) -> None:
@@ -143,7 +142,11 @@ def _queue_live(config: dict[str, Any]) -> None:
             with st.expander(f"#{meeting['id']} · {meeting.get('title') or meeting['file_name']}"):
                 st.warning(meeting["error"])
                 cols = st.columns(2)
-                if cols[0].button("Пересобрать конспект", key=f"resummary_queue_{meeting['id']}"):
+                if cols[0].button(
+                    "Пересобрать конспект",
+                    key=f"resummary_queue_{meeting['id']}",
+                    disabled=int(meeting.get("needs_diarization") or 0) != 0,
+                ):
                     if meeting["status"] != "done":
                         st.error("Сначала завершите обработку встречи")
                     elif db.set_needs_resummary(config, meeting["id"]):

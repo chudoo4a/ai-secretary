@@ -9,7 +9,7 @@ from secretary import db
 from secretary.ui_utils import human_size
 from secretary.utils import status_label
 
-from .common import inbox_count, meetings_frame
+from .common import inbox_count
 
 
 def render_overview(config: dict[str, Any]) -> None:

@@ -151,6 +151,25 @@ class ReviewFixTests(unittest.TestCase):
         cur=db.get_meeting(self.cfg, mid)
         self.assertNotEqual(cur.get('summary') or '', 'old')
 
+    def test_stale_resummary_save_summary_does_not_overwrite(self):
+        mid = self._make_done('rs.wav')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1 WHERE id=?", (mid,))
+        r = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(r)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1, resummary_token='' WHERE id=?", (mid,))
+        r2 = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(r2)
+        self.assertNotEqual(r['resummary_token'], r2['resummary_token'])
+        ok = db.save_summary(
+            self.cfg, mid, "stale-resumary", [], [], [],
+            task_token=r['resummary_token'], task='resummary',
+        )
+        self.assertFalse(ok)
+        cur = db.get_meeting(self.cfg, mid)
+        self.assertNotEqual(cur.get('summary') or '', 'stale-resumary')
+
     def test_stale_set_markdown_path_does_not_overwrite(self):
         src=Path(self.cfg["watch_dir"])/"m.wav"; src.write_bytes(b"RIFF")
         st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpm',st.st_size,st.st_mtime,'m','2026-01-01')

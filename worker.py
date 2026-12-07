@@ -131,26 +131,23 @@ def reconcile_artifacts(config: dict[str, Any]) -> dict[str, int]:
         mid = int(m.get("id") or 0)
         status = str(m.get("status") or "")
         md = str(m.get("markdown_path") or "").strip()
-        if status == "done" and md:
+        if status == "done":
             try:
-                md_path = Path(md)
-                lib_root = Path(config.get("library_dir") or (ROOT / "library")).expanduser().resolve()
-                if not md_path.exists() or not md_path.is_file():
+                md_path = Path(md) if md else None
+                missing = (not md) or (
+                    md_path is not None
+                    and (not md_path.exists() or not md_path.is_file() or md_path.stat().st_size == 0)
+                )
+                if missing:
                     stats["missing_markdown"] += 1
-                    logger.warning("reconcile: meeting #%s missing markdown %s", mid, md)
-                    # best-effort repair: regenerate markdown from DB if inside library
-                    try:
-                        from secretary import pipeline
-                        candidate = md_path
-                        if not str(candidate).strip() or not candidate.expanduser().resolve().is_relative_to(lib_root):
-                            candidate = pipeline.resolve_markdown_path(config, m)
-                        pipeline.write_markdown(config, mid, path_override=candidate)
-                        stats["markdown_repaired"] += 1
-                        logger.info("reconcile: repaired markdown for meeting #%s -> %s", mid, candidate)
-                    except Exception:
-                        logger.exception("reconcile: markdown repair failed for meeting #%s", mid)
+                    logger.warning("reconcile: meeting #%s missing/empty markdown %s", mid, md or "<empty>")
+                    # best-effort repair: regenerate markdown from DB at the canonical library path
+                    from secretary import pipeline
+                    new_path = pipeline.write_markdown(config, mid)
+                    stats["markdown_repaired"] += 1
+                    logger.info("reconcile: repaired markdown for meeting #%s -> %s", mid, new_path)
             except Exception:
-                logger.exception("reconcile: markdown check failed for meeting #%s", mid)
+                logger.exception("reconcile: markdown check/repair failed for meeting #%s", mid)
         try:
             upd = datetime.fromisoformat(str(m.get("updated_at") or "")).timestamp()
         except Exception:
@@ -242,13 +239,17 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
             if mid is not None:
                 try:
                     conn.execute(
-                        "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?",
+                        "UPDATE meetings SET needs_diarization=0, "
+                        "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                        "error=?, updated_at=? WHERE id=?",
                         (msg[:5000], now_iso(), int(mid)),
                     )
                 except Exception:
                     pass
             conn.execute(
-                "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                "UPDATE meetings SET needs_diarization=0, "
+                "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
                 (msg[:5000], now_iso()),
             )
     # Whisper CUDA safety (default mitigation): if process was inflight on CUDA in WSL, block whisper CUDA.
@@ -340,11 +341,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     if task == "diarize":
                         db.kv_set(config, "worker_last_error", str(err)[:500])
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
-                            with db.connect(config) as conn:
-                                conn.execute(
-                                    "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                    (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                                )
+                            db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                     else:
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
                             db.fail_meeting(config, meeting_id, err, "subprocess_error", task_token=str(meeting.get('processing_token') or '') or None)
@@ -362,11 +359,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 if task == "diarize":
                     db.kv_set(config, "worker_last_error", str(err)[:500])
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
-                        with db.connect(config) as conn:
-                            conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                            )
+                        db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
                         db.fail_meeting(config, meeting_id, err, "subprocess_crash", task_token=str(meeting.get('processing_token') or '') or None)
@@ -391,11 +384,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     proc.join(timeout=5)
                 if task == "diarize":
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
-                        with db.connect(config) as conn:
-                            conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                            )
+                        db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         db.fail_meeting(config, meeting_id, err, "timeout", task_token=str(meeting.get('processing_token') or '') or None)
@@ -477,7 +466,8 @@ def process_queue(
             logger.exception("Ошибка пересборки конспекта #%s", meeting["id"])
         dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
-        if ok and done and not done.get("error"):
+        final_err = str((done or {}).get("error") or "")
+        if ok and done and not final_err.startswith("Конспект не пересобран"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
@@ -529,7 +519,9 @@ def process_queue(
             if cur and int(cur.get("needs_diarization") or 0) == 2 and (not tok or str(cur.get("diarization_token") or "") in ("", tok)):
                 if not _maybe_requeue_cpu_fallback(config, meeting, "diarize", str(cur.get("error") or "диаризация зависла"), "hang"):
                     with db.connect(config) as conn:
-                        conn.execute("UPDATE meetings SET needs_diarization=0, diarization_token='', error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2 AND (diarization_token=? OR diarization_token='')",
+                        conn.execute("UPDATE meetings SET needs_diarization=0, diarization_token='', "
+                                     "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                                     "error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2 AND (diarization_token=? OR diarization_token='')",
                                      ("Диаризация не завершилась корректно", db.now_iso(), int(meeting["id"]), tok))
         except Exception:
             pass

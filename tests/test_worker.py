@@ -116,6 +116,22 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(db.kv_get(self.config, "diarization_cuda_blocked"))
         self.assertIsNone(db.kv_get(self.config, "diarization_gpu_inflight"))
 
+    def test_apply_safety_gpu_inflight_queues_resumary(self):
+        src = Path(self.config["watch_dir"]) / "s.wav"; src.write_bytes(b"x")
+        st = src.stat(); mid = db.insert_scanned(self.config, src, 'fps', st.st_size, st.st_mtime, 's', '2026-01-01')
+        placeholder = "Конспект будет сформирован после диаризации и расстановки спикеров."
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='done', needs_diarization=2, summary=?, updated_at=? WHERE id=?",
+                (placeholder, db.now_iso(), mid),
+            )
+        db.kv_set(self.config, "diarization_gpu_inflight", '{"meeting_id":%d}' % mid)
+        worker.apply_diarization_safety(self.config, source="test")
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 0)
+        self.assertEqual(int(m["needs_resummary"]), 1)
+        self.assertIn("CUDA", m.get("error") or "")
+
     def test_recover_processing_quarantines_diarization_when_blocked(self):
         src = Path(self.config["watch_dir"]) / "a.wav"; src.write_bytes(b"x")
         st=src.stat(); mid=db.insert_scanned(self.config,src,'fp',st.st_size,st.st_mtime,'a','2026-01-01')
@@ -126,3 +142,66 @@ class WorkerTests(unittest.TestCase):
         m=db.get_meeting(self.config, mid)
         self.assertEqual(int(m["needs_diarization"]), 0)
         self.assertIn("CUDA", m.get("error") or "")
+
+    def test_recover_blocked_diarization_queues_resumary(self):
+        src = Path(self.config["watch_dir"]) / "p.wav"; src.write_bytes(b"x")
+        st = src.stat(); mid = db.insert_scanned(self.config, src, 'fpp', st.st_size, st.st_mtime, 'p', '2026-01-01')
+        placeholder = "Конспект будет сформирован после диаризации и расстановки спикеров."
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='done', needs_diarization=2, summary=?, updated_at=? WHERE id=?",
+                (placeholder, db.now_iso(), mid),
+            )
+        db.kv_set(self.config, "diarization_cuda_blocked", "1")
+        db.recover_processing(self.config)
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 0)
+        self.assertEqual(int(m["needs_resummary"]), 1)
+
+    def test_fail_diarization_queues_resumary(self):
+        src = Path(self.config["watch_dir"]) / "f.wav"; src.write_bytes(b"x")
+        st = src.stat(); mid = db.insert_scanned(self.config, src, 'fpf', st.st_size, st.st_mtime, 'f', '2026-01-01')
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='done', needs_diarization=1, summary=?, updated_at=? WHERE id=?",
+                ("Конспект будет сформирован после диаризации и расстановки спикеров.", db.now_iso(), mid),
+            )
+        d = db.claim_diarization(self.config)
+        self.assertIsNotNone(d)
+        ok = db.fail_diarization(
+            self.config, mid, "Диаризация не выполнена: boom", token=str(d["diarization_token"])
+        )
+        self.assertTrue(ok)
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 0)
+        self.assertEqual(int(m["needs_resummary"]), 1)
+        self.assertIn("Диаризация не выполнена", m.get("error") or "")
+        # чужой токен не должен снимать текущий клейм
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET needs_diarization=2, diarization_token='other' WHERE id=?",
+                (mid,),
+            )
+        self.assertFalse(db.fail_diarization(self.config, mid, "x", token="stale"))
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 2)
+        self.assertEqual(m.get("diarization_token"), "other")
+
+    def test_reconcile_repairs_missing_markdown(self):
+        src = Path(self.config["watch_dir"]) / "r.wav"; src.write_bytes(b"x")
+        st = src.stat(); mid = db.insert_scanned(self.config, src, 'fpr', st.st_size, st.st_mtime, 'r', '2026-01-01')
+        lib = Path(self.config["library_dir"])
+        good = lib / "existing.md"
+        good.write_text("# ok", encoding="utf-8")
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='done', summary='## S', markdown_path=?, updated_at=? WHERE id=?",
+                (str(lib / "missing.md"), db.now_iso(), mid),
+            )
+        stats = worker.reconcile_artifacts(self.config)
+        self.assertEqual(stats["missing_markdown"], 1)
+        self.assertEqual(stats["markdown_repaired"], 1)
+        m = db.get_meeting(self.config, mid)
+        repaired = Path(m["markdown_path"])
+        self.assertTrue(repaired.exists())
+        self.assertIn("## S", repaired.read_text(encoding="utf-8"))

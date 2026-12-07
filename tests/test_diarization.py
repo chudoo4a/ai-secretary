@@ -74,7 +74,7 @@ class DiarizationTests(unittest.TestCase):
         fake_audio = np.zeros(16000 * 120, dtype=np.float32)
         with mock.patch.object(pipeline, "decode_audio", return_value=fake_audio), \
              mock.patch.object(pipeline, "transcribe", return_value=([{"start":0.0,"end":1.0,"speaker":"","text":"hi"}], "ru", "cpu")), \
-             mock.patch.object(pipeline, "summarize_segments", return_value={"markdown":"## S","decisions":[],"tasks":[],"participants":[]}), \
+             mock.patch.object(pipeline, "summarize_segments", return_value={"markdown":"## S","decisions":[],"tasks":[],"participants":[]}) as sum_mock, \
              mock.patch.object(pipeline, "_add_embeddings"), \
              mock.patch.object(pipeline, "write_markdown", return_value=str(Path(self.cfg["library_dir"]) / "m.md")), \
              mock.patch.object(pipeline, "diarize", side_effect=AssertionError("should not diarize inline")):
@@ -82,7 +82,44 @@ class DiarizationTests(unittest.TestCase):
         m = db.get_meeting(self.cfg, mid)
         self.assertEqual(m["status"], "done")
         self.assertEqual(int(m["needs_diarization"]), 1)
+        self.assertEqual(int(m["needs_resummary"]), 0)
+        sum_mock.assert_not_called()
+        self.assertIn("Конспект будет сформирован после диаризации", m.get("summary") or "")
         self.assertIn("Диаризация отложена", m.get("error") or "")
+
+    def test_resumary_preserves_diarization_error(self):
+        mid = self._make_done()
+        with db.connect(self.cfg) as conn:
+            conn.execute(
+                "UPDATE meetings SET needs_resummary=1, error='Диаризация не выполнена: cuda' WHERE id=?",
+                (mid,),
+            )
+        claimed = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(claimed)
+        with mock.patch.object(pipeline, "summarize_segments", return_value={"markdown": "## S2", "decisions": [], "tasks": [], "participants": []}), \
+             mock.patch.object(pipeline, "write_markdown", return_value="m.md"):
+            pipeline.resummarize_meeting(self.cfg, claimed)
+        m = db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(m["needs_resummary"]), 0)
+        self.assertIn("## S2", m.get("summary") or "")
+        self.assertIn("Диаризация не выполнена", m.get("error") or "")
+
+    def test_resumary_clears_non_diarization_error(self):
+        mid = self._make_done()
+        with db.connect(self.cfg) as conn:
+            conn.execute(
+                "UPDATE meetings SET needs_resummary=1, error='Конспект не пересобран: старая ошибка' WHERE id=?",
+                (mid,),
+            )
+        claimed = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(claimed)
+        with mock.patch.object(pipeline, "summarize_segments", return_value={"markdown": "## S3", "decisions": [], "tasks": [], "participants": []}), \
+             mock.patch.object(pipeline, "write_markdown", return_value="m.md"):
+            pipeline.resummarize_meeting(self.cfg, claimed)
+        m = db.get_meeting(self.cfg, mid)
+        self.assertEqual(int(m["needs_resummary"]), 0)
+        self.assertIn("## S3", m.get("summary") or "")
+        self.assertFalse((m.get("error") or "").strip())
 
     def test_resolve_diarization_device_wsl_blocks_cuda(self):
         cfg = dict(self.cfg)

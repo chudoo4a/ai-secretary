@@ -1230,7 +1230,6 @@ def process_meeting(
             logger.warning("replace_meeting_artifacts отклонён stale token для #%s", meeting_id)
             return
         segments = db.get_segments(config, meeting_id)
-        summary_error = None
         if diarization_deferred:
             report("Сохранение результата", 95)
             pending_note = "Конспект будет сформирован после диаризации и расстановки спикеров."
@@ -1267,7 +1266,13 @@ def process_meeting(
             queued = db.set_needs_diarization(config, meeting_id)
             if queued:
                 logger.info("Встреча #%s поставлена в очередь диаризации (конспект отложен)", meeting_id)
+            else:
+                logger.warning(
+                    "Встреча #%s не поставлена в очередь диаризации после отложенного конспекта "
+                    "(статус/флаги изменились параллельно)", meeting_id,
+                )
         else:
+            summary_error = None
             try:
                 report("Формирование конспекта", 85)
                 logger.info("Формирую конспект моделью %s", config["llm_model"])
@@ -1441,6 +1446,7 @@ def diarize_meeting(
             transcript,
             speaker_names=speaker_names,
             needs_diarization=0,
+            needs_resummary=1,
             error=keep_err,
             clear_error=keep_err is None,
             task_token=str(meeting.get("diarization_token") or "") or None,
@@ -1463,13 +1469,7 @@ def diarize_meeting(
         except Exception:
             logger.exception("Не удалось обновить участников после диаризации #%s", meeting_id)
         write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("diarization_token") or "") or None, task="diarize")
-        # Refresh summary so it reflects speaker labels.
-        try:
-            cur = db.get_meeting(config, meeting_id) or {}
-            if int(cur.get("needs_resummary") or 0) == 0:
-                db.set_needs_resummary(config, meeting_id)
-        except Exception:
-            logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
+        # needs_resummary=1 ставится атомарно в replace_meeting_artifacts выше.
         log_metrics(config, "diarize_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), include_torch=True)
         report("Готово", 100)
     except Exception as exc:
@@ -1513,6 +1513,20 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             segments,
         )
         summary["participants"] = participants
+        # claim_resummary гасит error в БД; до-клеймовое значение сохраняется в claim-результате
+        # (meeting) — диаризационные ошибки не должны теряться при успешном пересборе.
+        prior_err = str(meeting.get("error") or "")
+        keep_err = None
+        if "Диаризация" in prior_err or "CUDA diarization" in prior_err:
+            keep_err = (
+                prior_err.replace(
+                    "Конспект будет сформирован после диаризации и расстановки спикеров.", ""
+                )
+                .strip()
+                .strip(";")
+                .strip()
+                or None
+            )
         db.save_summary(
             config,
             meeting_id,
@@ -1520,6 +1534,7 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             summary["decisions"],
             summary["tasks"],
             participants,
+            error=keep_err,
             task_token=str(meeting.get("resummary_token") or "") or None,
             task="resummary",
         )
@@ -1536,6 +1551,10 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                 decisions = json.loads(current.get("decisions") or "[]")
                 tasks = json.loads(current.get("tasks") or "[]")
                 participants = json.loads(current.get("participants") or "[]")
+                prior_err = str(meeting.get("error") or "")
+                err = f"Конспект не пересобран: {exc}"
+                if "Диаризация" in prior_err or "CUDA diarization" in prior_err:
+                    err = f"{err}; {prior_err}"
                 db.save_summary(
                     config,
                     meeting_id,
@@ -1543,7 +1562,7 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                     decisions,
                     tasks,
                     participants,
-                    error=f"Конспект не пересобран: {exc}",
+                    error=err,
                     task_token=str(meeting.get("resummary_token") or "") or None,
                     task="resummary",
                 )

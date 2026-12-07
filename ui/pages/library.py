@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 import os
@@ -11,7 +12,7 @@ from secretary import db, pipeline
 from secretary.config import ConfigError, load_config, save_config
 from secretary.utils import atomic_write_text, format_ts, parse_date, secure_chmod, slugify, status_label
 from secretary.ui_utils import human_size, read_json
-from .common import markdown_content, meeting_label, summary_pdf, summary_txt, transcript_markdown, transcript_plain
+from .common import markdown_content, summary_pdf, summary_txt, transcript_plain
 
 
 def _project_rules_text(rules: list[dict[str, Any]]) -> str:
@@ -351,7 +352,7 @@ def render_library(config: dict[str, Any]) -> None:
         cols_act = st.columns(2)
         if meeting["status"] == "done" and cols_act[0].button(
             "Пересобрать конспект",
-            disabled=pending,
+            disabled=pending or pending_diar,
             key=f"resummary_{meeting['id']}",
         ):
             if db.set_needs_resummary(config, meeting["id"]):
@@ -375,7 +376,7 @@ def render_library(config: dict[str, Any]) -> None:
         )
         if st.button(
             "Обработать заново",
-            disabled=not confirm or pending,
+            disabled=not confirm or pending or pending_diar,
             key=f"retry_full_{meeting['id']}",
         ):
             if db.set_retry(config, meeting["id"]):
