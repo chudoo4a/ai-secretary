@@ -11,7 +11,7 @@ from secretary import db, pipeline
 from secretary.config import ConfigError, load_config, save_config
 from secretary.utils import atomic_write_text, format_ts, parse_date, secure_chmod, slugify, status_label
 from secretary.ui_utils import human_size, read_json
-from .common import markdown_content, meeting_label, transcript_markdown, transcript_plain
+from .common import markdown_content, meeting_label, summary_pdf, summary_txt, transcript_markdown, transcript_plain
 
 
 def _project_rules_text(rules: list[dict[str, Any]]) -> str:
@@ -102,6 +102,16 @@ def render_library_tree_sidebar(config: dict[str, Any]) -> None:
                         if st.button(f"{prefix}{title}", key=f"tree_meeting_{mid}", use_container_width=True):
                             st.session_state["library_selected_id"] = mid
                             st.rerun()
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _cached_summary_pdf(
+    meeting_id: int,
+    updated_at: str,
+    content: str,
+    title: str,
+) -> bytes:
+    return summary_pdf(content, title)
 
 
 def render_library(config: dict[str, Any]) -> None:
@@ -200,13 +210,43 @@ def render_library(config: dict[str, Any]) -> None:
             st.info("Конспект ещё не сформирован.")
         content = markdown_content(meeting)
         if content:
-            st.download_button(
+            base = f"meeting_{meeting['id']}"
+            c_md, c_txt, c_pdf = st.columns(3)
+            c_md.download_button(
                 "Скачать Markdown",
                 content,
-                file_name=f"meeting_{meeting['id']}.md",
+                file_name=f"{base}.md",
                 mime="text/markdown",
                 key=f"download_summary_{meeting['id']}",
+                use_container_width=True,
             )
+            c_txt.download_button(
+                "Скачать TXT",
+                summary_txt(meeting),
+                file_name=f"{base}.txt",
+                mime="text/plain",
+                key=f"download_summary_txt_{meeting['id']}",
+                use_container_width=True,
+            )
+            try:
+                pdf_bytes = _cached_summary_pdf(
+                    int(meeting["id"]),
+                    str(meeting.get("updated_at") or ""),
+                    content,
+                    str(meeting.get("title") or meeting["file_name"]),
+                )
+            except Exception as exc:
+                pdf_bytes = None
+                st.caption(f"PDF недоступен: {exc}")
+            if pdf_bytes:
+                c_pdf.download_button(
+                    "Скачать PDF",
+                    pdf_bytes,
+                    file_name=f"{base}.pdf",
+                    mime="application/pdf",
+                    key=f"download_summary_pdf_{meeting['id']}",
+                    use_container_width=True,
+                )
     with tabs[1]:
         if segments:
             plain = transcript_plain(segments, mapping)

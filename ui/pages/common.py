@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -84,3 +85,38 @@ def markdown_content(meeting: dict[str, Any]) -> str:
         except OSError:
             pass
     return str(meeting.get("summary") or "")
+
+
+_MD_INLINE = (
+    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"\*\*([^*]+)\*\*"), r"\1"),
+    (re.compile(r"__([^_]+)__"), r"\1"),
+    (re.compile(r"`([^`]+)`"), r"\1"),
+    (re.compile(r"(?<!\w)\*([^*\n]+)\*(?!\w)"), r"\1"),
+    (re.compile(r"(?<!\w)_([^_\n]+)_(?!\w)"), r"\1"),
+    (re.compile(r"~~([^~]+)~~"), r"\1"),
+)
+
+
+def markdown_to_plain(markdown: str) -> str:
+    text = str(markdown or "")
+    text = re.sub(r"^\s*---\s*\n.*?\n---\s*\n", "", text, count=1, flags=re.S)
+    for pattern, repl in _MD_INLINE:
+        text = pattern.sub(repl, text)
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.M)
+    text = re.sub(r"^\s*>\s?", "", text, flags=re.M)
+    text = re.sub(r"^\s*[-*+]\s+", "• ", text, flags=re.M)
+    text = re.sub(r"^\s*([-*_])\1{2,}\s*$", "", text, flags=re.M)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip() + "\n"
+
+
+def summary_txt(meeting: dict[str, Any]) -> str:
+    return markdown_to_plain(markdown_content(meeting))
+
+
+def summary_pdf(markdown: str, title: str = "Конспект") -> bytes:
+    from secretary.report_export import markdown_to_pdf_bytes
+
+    return markdown_to_pdf_bytes(markdown, title or "Конспект")
