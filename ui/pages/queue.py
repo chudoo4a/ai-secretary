@@ -13,6 +13,7 @@ from secretary.utils import format_ts, status_label
 from secretary.worker_service import is_worker_running
 
 
+@st.fragment(run_every=2)
 def _queue_live(config: dict[str, Any]) -> None:
     status = db.worker_status(config)
     running = is_worker_running(status)
