@@ -85,12 +85,35 @@ def _write_wav(audio: Any, path: Path) -> None:
 def _load_whisper_model(config: dict[str, Any], device: str, compute_type: str) -> Any:
     from faster_whisper import WhisperModel
 
-    return WhisperModel(
-        config["whisper_model"],
-        device=device,
-        compute_type=compute_type,
-        download_root=str(Path(config["models_dir"]).expanduser()),
-    )
+    ct = str(compute_type or "auto")
+    # int8_float16/float16 на CPU требуют AVX512; ctranslate2 падает с ValueError,
+    # если конфиг собран под CUDA, а устройство уже вынужденно cpu.
+    if device == "cpu" and ct in {"int8_float16", "float16"}:
+        ct = "int8"
+    if device == "cpu":
+        candidates = [ct] + [c for c in ("int8", "float32") if c != ct]
+    else:
+        candidates = [ct] + [c for c in ("float16", "float32") if c != ct]
+    download_root = str(Path(config["models_dir"]).expanduser())
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            return WhisperModel(
+                config["whisper_model"],
+                device=device,
+                compute_type=candidate,
+                download_root=download_root,
+            )
+        except ValueError as exc:
+            msg = str(exc).lower()
+            if "compute type" not in msg and "do not support" not in msg:
+                raise
+            last_error = exc
+            logger.warning(
+                "Whisper: compute type %s не поддерживается на %s (%s); пробую запасной вариант",
+                candidate, device, exc,
+            )
+    raise last_error if last_error is not None else RuntimeError("не удалось подобрать compute type")
 
 
 def _transcribe_with_model(

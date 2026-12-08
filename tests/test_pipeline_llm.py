@@ -57,6 +57,29 @@ class PipelineLlmTests(unittest.TestCase):
         self.assertGreater(len(audio), 1000)
         self.assertLessEqual(float(np.max(np.abs(audio))), 1.0)
 
+    def test_load_whisper_model_cpu_downgrades_int8_float16(self) -> None:
+        with mock.patch("faster_whisper.WhisperModel") as wm:
+            wm.return_value = mock.sentinel.model
+            model = pipeline._load_whisper_model(self.config, "cpu", "int8_float16")
+        self.assertIs(model, mock.sentinel.model)
+        self.assertEqual(wm.call_args.kwargs["compute_type"], "int8")
+
+    def test_load_whisper_model_falls_back_on_unsupported_compute_type(self) -> None:
+        err = ValueError(
+            "Requested int8 compute type, but the target device or backend "
+            "do not support efficient int8 computation."
+        )
+        with mock.patch("faster_whisper.WhisperModel", side_effect=[err, mock.sentinel.model]) as wm:
+            model = pipeline._load_whisper_model(self.config, "cpu", "int8")
+        self.assertIs(model, mock.sentinel.model)
+        self.assertEqual(wm.call_args_list[0].kwargs["compute_type"], "int8")
+        self.assertEqual(wm.call_args_list[1].kwargs["compute_type"], "float32")
+
+    def test_load_whisper_model_reraises_unrelated_value_error(self) -> None:
+        with mock.patch("faster_whisper.WhisperModel", side_effect=ValueError("bad model")):
+            with self.assertRaises(ValueError):
+                pipeline._load_whisper_model(self.config, "cpu", "int8")
+
     def test_assign_speakers_and_build_chunks(self) -> None:
         segments = [
             {"start": 0.0, "end": 1.0, "speaker": "", "text": "Привет"},
