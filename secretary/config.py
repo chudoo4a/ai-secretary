@@ -58,6 +58,8 @@ DEFAULTS: dict[str, Any] = {
     "process_hard_timeout_seconds": 7200,
     "process_max_attempts": 2,
     "diarization_max_seconds": 1800,
+    "glossary_enabled": True,
+    "glossary_apply_in_prompt": True,
     "project_rules": [],
     "extensions": [
         ".mp4",
@@ -197,6 +199,10 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     )
     result["diarization_inline_timeout_seconds"] = _as_int(
         result.get("diarization_inline_timeout_seconds"), "diarization_inline_timeout_seconds", 60, 7200
+    )
+    result["glossary_enabled"] = _as_bool(result.get("glossary_enabled"), "glossary_enabled")
+    result["glossary_apply_in_prompt"] = _as_bool(
+        result.get("glossary_apply_in_prompt"), "glossary_apply_in_prompt"
     )
     result["llm_num_ctx"] = _as_int(result.get("llm_num_ctx"), "llm_num_ctx", 512, 1048576)
     result["llm_timeout_seconds"] = _as_int(

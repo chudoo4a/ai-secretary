@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .pages.chat import render_chat
+from .pages.glossary import render_glossary
 from .pages.library import render_library
 from .pages.overview import render_overview
 from .pages.queue import render_queue
@@ -23,6 +24,8 @@ def render_app(config: dict[str, Any]) -> None:
         render_library(config)
     elif page == "Спикеры":
         render_speakers(config)
+    elif page == "Справочник":
+        render_glossary(config)
     elif page == "Чат":
         render_chat(config)
     elif page == "Отчёты":

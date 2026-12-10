@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from . import db, llm
+from . import db, glossary, llm
 from .monitoring import log_metrics
 from .utils import (
     atomic_write_text,
@@ -68,6 +68,32 @@ def decode_audio(source: Path) -> Any:
     from faster_whisper.audio import decode_audio as decode
 
     return decode(str(source), sampling_rate=16000)
+
+
+def load_glossary_rules(config: dict[str, Any], meeting: dict[str, Any] | None = None) -> list[Any]:
+    """Правила справочника для встречи; пустой список, если выключен/ошибка."""
+    if not bool(config.get("glossary_enabled", True)):
+        return []
+    project = str((meeting or {}).get("project") or "") or None
+    try:
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника; работаю без справочника")
+        return []
+    return glossary.build_rules(terms)
+
+
+def load_glossary_prompt_block(config: dict[str, Any], meeting: dict[str, Any] | None = None) -> str:
+    """Блок словаря для промпта LLM; пустая строка, если выключен/ошибка."""
+    if not bool(config.get("glossary_enabled", True)) or not bool(config.get("glossary_apply_in_prompt", True)):
+        return ""
+    project = str((meeting or {}).get("project") or "") or None
+    try:
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника для промпта")
+        return ""
+    return glossary.glossary_prompt_block(terms)
 
 
 def _write_wav(audio: Any, path: Path) -> None:
@@ -785,6 +811,14 @@ def summarize_segments(
     mapping = speaker_names or {}
     if mapping:
         meta_lines.append("- Распознанные спикеры: " + ", ".join(f"{k}={v}" for k, v in list(mapping.items())[:30]))
+    # Подсказка канонических терминов: и MAP, и FINAL получают её через meta_block.
+    try:
+        glossary_block = load_glossary_prompt_block(config, meeting_meta)
+    except Exception:
+        logger.exception("Не удалось построить блок справочника для конспекта")
+        glossary_block = ""
+    if glossary_block:
+        meta_lines.append(glossary_block)
     meta_block = "\n".join(meta_lines)
     context_chars = int(config.get("llm_num_ctx", 16384)) * 2
     base_overhead = len(MAP_PROMPT) + len(meta_block) + 2200
@@ -1106,6 +1140,28 @@ def process_meeting(
             gc.collect()
             raise RuntimeError("речь не распознана")
         segments.sort(key=lambda s: (float(s.get("start", 0.0)), float(s.get("end", 0.0))))
+
+        # Пост-коррекция ASR по справочнику: правим текст сегментов до диаризации,
+        # построения транскрипта/чанков, индексации и конспекта — чтобы все
+        # последующие этапы видели каноническое написание терминов.
+        try:
+            g_rules = load_glossary_rules(config, meeting)
+            if g_rules:
+                segments, g_stats = glossary.apply_glossary_to_segments(segments, g_rules)
+                if g_stats.get("replacements"):
+                    logger.info(
+                        "Справочник: %s замен в %s сегментах встречи #%s",
+                        g_stats["replacements"], g_stats["segments_changed"], meeting_id,
+                    )
+                    log_metrics(
+                        config, "glossary_applied", meeting_id=meeting_id,
+                        replacements=int(g_stats.get("replacements") or 0),
+                        segments_changed=int(g_stats.get("segments_changed") or 0),
+                        rules=len(g_rules),
+                        hits=len(g_stats.get("hits") or []),
+                    )
+        except Exception:
+            logger.exception("Не удалось применить справочник к расшифровке #%s", meeting_id)
 
         diarization_enabled = bool(config.get("diarization_enabled"))
         max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
@@ -1599,3 +1655,111 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                 db.finish_resummary(config, meeting_id, task_token=str(meeting.get("resummary_token") or "") or None)
         except Exception:
             logger.exception("Не удалось снять флаг пересборки #%s", meeting_id)
+
+
+def apply_glossary_to_meeting(
+    config: dict[str, Any],
+    meeting_id: int,
+    *,
+    rebuild_summary: bool = False,
+) -> dict[str, Any]:
+    """Ретро-применение справочника к уже обработанной встрече (Stage 4).
+
+    Переписывает текст сегментов, пересобирает транскрипт/чанки/эмбеддинги/markdown.
+    Доступно только для встреч в статусе done без активных задач; при
+    rebuild_summary ставит needs_resummary, конспект LLM не запускается здесь.
+    """
+    result: dict[str, Any] = {
+        "meeting_id": int(meeting_id),
+        "applied": False,
+        "replacements": 0,
+        "segments_changed": 0,
+        "reason": "",
+    }
+    meeting = db.get_meeting(config, meeting_id)
+    if meeting is None:
+        result["reason"] = "встреча не найдена"
+        return result
+    status = str(meeting.get("status") or "")
+    if status != "done":
+        result["reason"] = f"статус {status!r} — доступно только для done"
+        return result
+    if int(meeting.get("needs_diarization") or 0) != 0 or int(meeting.get("needs_resummary") or 0) != 0:
+        result["reason"] = "есть незавершённая диаризация/пересборка конспекта"
+        return result
+    if not bool(config.get("glossary_enabled", True)):
+        result["reason"] = "справочник выключен в настройках"
+        return result
+
+    rules = load_glossary_rules(config, meeting)
+    if not rules:
+        result["reason"] = "нет применимых терминов (общие + проект встречи)"
+        return result
+
+    segments = db.get_segments(config, meeting_id)
+    if not segments:
+        result["reason"] = "нет сохранённой расшифровки"
+        return result
+
+    # get_segments возвращает start_sec/end_sec — нормализуем к формату process_meeting.
+    norm_segments = [
+        {
+            "start": float(s.get("start_sec", s.get("start", 0.0))),
+            "end": float(s.get("end_sec", s.get("end", 0.0))),
+            "speaker": s.get("speaker") or "",
+            "text": s.get("text") or "",
+        }
+        for s in segments
+    ]
+    new_segments, stats = glossary.apply_glossary_to_segments(norm_segments, rules)
+    replacements = int(stats.get("replacements") or 0)
+    result["replacements"] = replacements
+    result["segments_changed"] = int(stats.get("segments_changed") or 0)
+    result["hits"] = stats.get("hits") or []
+    if replacements == 0:
+        result["reason"] = "совпадений не найдено"
+        return result
+
+    try:
+        speaker_names = json.loads(meeting.get("speaker_names") or "{}")
+    except Exception:
+        speaker_names = {}
+    transcript = build_transcript_text(new_segments, speaker_names)
+    chunks = build_chunks(new_segments, int(config.get("chunk_chars", 1400)))
+    try:
+        _add_embeddings(config, chunks)
+    except Exception:
+        logger.exception("Не удалось пересчитать эмбеддинги после справочника #%s", meeting_id)
+
+    needs_resummary = 1 if rebuild_summary else None
+    ok = db.replace_meeting_artifacts(
+        config,
+        meeting_id,
+        new_segments,
+        chunks,
+        transcript,
+        needs_resummary=needs_resummary,
+    )
+    if not ok:
+        result["reason"] = "артефакты не обновлены (конкурентное изменение)"
+        return result
+
+    try:
+        write_markdown(config, meeting_id, status_override="done")
+    except Exception:
+        logger.exception("Не удалось перегенерировать markdown #%s", meeting_id)
+        result["markdown_error"] = True
+
+    result["applied"] = True
+    result["needs_resummary"] = bool(rebuild_summary)
+    log_metrics(
+        config, "glossary_backfill", meeting_id=meeting_id,
+        replacements=replacements, segments_changed=result["segments_changed"],
+        rules=len(rules), rebuild_summary=bool(rebuild_summary),
+    )
+    logger.info(
+        "Справочник применён к встрече #%s: %s замен в %s сегментах%s",
+        meeting_id, replacements, result["segments_changed"],
+        ", конспект на пересборку" if rebuild_summary else "",
+    )
+    return result

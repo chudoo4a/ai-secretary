@@ -183,10 +183,31 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
+
+CREATE TABLE IF NOT EXISTS glossary_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS glossary_terms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER REFERENCES glossary_projects(id) ON DELETE CASCADE,
+    canonical TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
 """
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -261,6 +282,30 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE meetings ADD COLUMN processing_token TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN resummary_token TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN diarization_token TEXT NOT NULL DEFAULT '';
+        """,
+    ),
+    (
+        13,
+        """
+        CREATE TABLE IF NOT EXISTS glossary_projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            name_norm TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS glossary_terms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER REFERENCES glossary_projects(id) ON DELETE CASCADE,
+            canonical TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
         """,
     ),
 ]
@@ -1681,3 +1726,223 @@ def stats(config: dict[str, Any]) -> dict[str, int]:
     data = {row["status"]: int(row["count"]) for row in rows}
     data["total"] = sum(data.values())
     return data
+
+
+# ---------------------------------------------------------------------------
+# Glossary (project -> terms/aliases) for ASR post-correction and LLM hints
+# ---------------------------------------------------------------------------
+
+def normalize_glossary_name(name: str) -> str:
+    return " ".join(str(name or "").casefold().split())
+
+
+def _clean_aliases(aliases: list[Any] | str | None) -> list[str]:
+    raw: list[Any]
+    if aliases is None:
+        raw = []
+    elif isinstance(aliases, str):
+        # allow comma or newline separated
+        raw = re.split(r"[\n,]+", aliases)
+    elif isinstance(aliases, list):
+        raw = aliases
+    else:
+        raw = [aliases]
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        alias = " ".join(str(item or "").split()).strip()
+        if not alias:
+            continue
+        key = alias.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(alias)
+    return result
+
+
+def list_glossary_projects(config: dict[str, Any]) -> list[dict[str, Any]]:
+    init_db(config)
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT p.*, (SELECT COUNT(*) FROM glossary_terms t WHERE t.project_id=p.id) AS term_count "
+            "FROM glossary_projects p ORDER BY p.name COLLATE NOCASE, p.id"
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_glossary_project(config: dict[str, Any], project_id: int) -> dict[str, Any] | None:
+    init_db(config)
+    with connect(config) as conn:
+        row = conn.execute("SELECT * FROM glossary_projects WHERE id=?", (project_id,)).fetchone()
+    return _row(row)
+
+
+def create_glossary_project(config: dict[str, Any], name: str, description: str = "") -> int:
+    init_db(config)
+    clean = " ".join(str(name or "").split()).strip()
+    if not clean:
+        raise ValueError("Название проекта не может быть пустым")
+    norm = normalize_glossary_name(clean)
+    now = now_iso()
+    with connect(config) as conn:
+        cur = conn.execute(
+            "INSERT INTO glossary_projects(name, name_norm, description, created_at, updated_at) VALUES(?,?,?,?,?)",
+            (clean, norm, str(description or "").strip(), now, now),
+        )
+        return int(cur.lastrowid)
+
+
+def update_glossary_project(config: dict[str, Any], project_id: int, name: str, description: str = "") -> bool:
+    init_db(config)
+    clean = " ".join(str(name or "").split()).strip()
+    if not clean:
+        raise ValueError("Название проекта не может быть пустым")
+    norm = normalize_glossary_name(clean)
+    with connect(config) as conn:
+        cur = conn.execute(
+            "UPDATE glossary_projects SET name=?, name_norm=?, description=?, updated_at=? WHERE id=?",
+            (clean, norm, str(description or "").strip(), now_iso(), project_id),
+        )
+        return cur.rowcount > 0
+
+
+def delete_glossary_project(config: dict[str, Any], project_id: int) -> bool:
+    init_db(config)
+    with connect(config) as conn:
+        cur = conn.execute("DELETE FROM glossary_projects WHERE id=?", (project_id,))
+        return cur.rowcount > 0
+
+
+def _normalize_term_payload(canonical: str, aliases: list[Any] | str | None, description: str = "", enabled: bool = True) -> dict[str, Any]:
+    canon = " ".join(str(canonical or "").split()).strip()
+    if not canon:
+        raise ValueError("Каноническое название термина не может быть пустым")
+    clean_aliases = _clean_aliases(aliases)
+    canon_key = canon.casefold()
+    clean_aliases = [a for a in clean_aliases if a.casefold() != canon_key]
+    return {
+        "canonical": canon,
+        "description": str(description or "").strip(),
+        "aliases_json": json.dumps(clean_aliases, ensure_ascii=False),
+        "enabled": 1 if enabled else 0,
+    }
+
+
+def list_glossary_terms(config: dict[str, Any], project_id: int | None = None, include_disabled: bool = True) -> list[dict[str, Any]]:
+    init_db(config)
+    clauses = []
+    params: list[Any] = []
+    if project_id is None:
+        clauses.append("project_id IS NULL")
+    else:
+        clauses.append("project_id=?")
+        params.append(int(project_id))
+    if not include_disabled:
+        clauses.append("enabled=1")
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with connect(config) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM glossary_terms{where} ORDER BY canonical COLLATE NOCASE, id",
+            params,
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result
+
+
+def list_all_glossary_terms(config: dict[str, Any], include_disabled: bool = True) -> list[dict[str, Any]]:
+    init_db(config)
+    where = "" if include_disabled else " WHERE t.enabled=1"
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT t.*, p.name AS project_name, p.name_norm AS project_name_norm "
+            "FROM glossary_terms t LEFT JOIN glossary_projects p ON p.id=t.project_id"
+            f"{where} ORDER BY (t.project_id IS NULL) DESC, p.name COLLATE NOCASE, t.canonical COLLATE NOCASE, t.id"
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result
+
+
+def create_glossary_term(
+    config: dict[str, Any],
+    canonical: str,
+    aliases: list[Any] | str | None = None,
+    description: str = "",
+    project_id: int | None = None,
+    enabled: bool = True,
+) -> int:
+    init_db(config)
+    payload = _normalize_term_payload(canonical, aliases, description, enabled)
+    now = now_iso()
+    with connect(config) as conn:
+        if project_id is not None:
+            exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
+            if not exists:
+                raise ValueError("Проект справочника не найден")
+        cur = conn.execute(
+            "INSERT INTO glossary_terms(project_id, canonical, description, aliases_json, enabled, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (int(project_id) if project_id is not None else None, payload["canonical"], payload["description"], payload["aliases_json"], payload["enabled"], now, now),
+        )
+        return int(cur.lastrowid)
+
+
+def update_glossary_term(
+    config: dict[str, Any],
+    term_id: int,
+    canonical: str,
+    aliases: list[Any] | str | None = None,
+    description: str = "",
+    project_id: int | None = None,
+    enabled: bool = True,
+) -> bool:
+    init_db(config)
+    payload = _normalize_term_payload(canonical, aliases, description, enabled)
+    with connect(config) as conn:
+        if project_id is not None:
+            exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
+            if not exists:
+                raise ValueError("Проект справочника не найден")
+        cur = conn.execute(
+            "UPDATE glossary_terms SET project_id=?, canonical=?, description=?, aliases_json=?, enabled=?, updated_at=? WHERE id=?",
+            (int(project_id) if project_id is not None else None, payload["canonical"], payload["description"], payload["aliases_json"], payload["enabled"], now_iso(), int(term_id)),
+        )
+        return cur.rowcount > 0
+
+
+def delete_glossary_term(config: dict[str, Any], term_id: int) -> bool:
+    init_db(config)
+    with connect(config) as conn:
+        cur = conn.execute("DELETE FROM glossary_terms WHERE id=?", (int(term_id),))
+        return cur.rowcount > 0
+
+
+def get_glossary_terms_for_meeting(config: dict[str, Any], meeting_project: str | None = None) -> list[dict[str, Any]]:
+    """Enabled terms applicable to a meeting: global + matching project."""
+    init_db(config)
+    project_norm = normalize_glossary_name(meeting_project or "")
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT t.*, p.name AS project_name, p.name_norm AS project_name_norm "
+            "FROM glossary_terms t LEFT JOIN glossary_projects p ON p.id=t.project_id "
+            "WHERE t.enabled=1 AND (t.project_id IS NULL OR p.name_norm=?) "
+            "ORDER BY (t.project_id IS NULL) DESC, length(t.canonical) DESC, t.id",
+            (project_norm,),
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result

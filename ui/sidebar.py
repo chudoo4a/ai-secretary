@@ -11,7 +11,7 @@ from secretary import db, llm
 from secretary.worker_service import is_worker_running, start_worker, stop_worker, worker_age
 from secretary.utils import auth_fingerprint, verify_password
 
-PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Чат", "Отчёты", "Настройки"]
+PAGES = ["Обзор", "Очередь", "Библиотека", "Спикеры", "Справочник", "Чат", "Отчёты", "Настройки"]
 
 def check_password(config: dict[str, Any]) -> None:
     expected = auth_fingerprint(str(config.get("ui_password") or ""))
