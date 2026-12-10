@@ -198,6 +198,13 @@ class CoreTests(unittest.TestCase):
         )
         self.assertTrue(Path(result["watch_dir"]).is_absolute())
         self.assertEqual(result["extensions"], [".mp4"])
+        # лимит слоёв GPU: 0 допустим (полностью CPU), вне диапазона — ошибка
+        self.assertEqual(validate_config({**self.config, "llm_num_gpu": 0})["llm_num_gpu"], 0)
+        self.assertEqual(validate_config({**self.config, "llm_num_gpu": 22})["llm_num_gpu"], 22)
+        with self.assertRaises(ConfigError):
+            validate_config({**self.config, "llm_num_gpu": -1})
+        with self.assertRaises(ConfigError):
+            validate_config({**self.config, "llm_num_gpu": "много"})
 
     def test_config_atomic_save(self) -> None:
         path = Path(self.temp.name) / "config.json"

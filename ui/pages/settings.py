@@ -191,6 +191,18 @@ def render_settings(config: dict[str, Any]) -> None:
                 "16384 — 16+ ГБ; 32768+ — только при достаточной памяти."
             ),
         )
+        llm_num_gpu = st.number_input(
+            "Слоёв модели на GPU (0 — полностью на CPU)",
+            min_value=0,
+            max_value=1000,
+            step=1,
+            value=clamped_int(config.get("llm_num_gpu"), 0, 1000, 22),
+            help=(
+                "Ограничивает пик VRAM Ollama: меньше слоёв — ниже память и риск зависаний GPU в WSL, "
+                "но медленнее генерация. Замеры для qwen2.5:7b на карте 6 ГБ (num_ctx=16384): "
+                "32 — ~5.3 ГБ (опасно), 24 — ~4.7 ГБ, 22 — ~4.4 ГБ, 20 — ~4.0 ГБ, 0 — CPU без VRAM."
+            ),
+        )
         llm_timeout = st.number_input(
             "Таймаут запроса к Ollama, секунд",
             min_value=10,
@@ -312,6 +324,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "embedding_model": embedding_model.strip(),
                     "embedding_provider": embedding_provider,
                     "llm_num_ctx": int(llm_num_ctx),
+                    "llm_num_gpu": int(llm_num_gpu),
                     "llm_timeout_seconds": int(llm_timeout),
                     "summary_chunk_chars": int(summary_chunk_chars),
                     "chunk_chars": int(chunk_chars),

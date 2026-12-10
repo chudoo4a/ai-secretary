@@ -7,6 +7,8 @@ from typing import Any
 
 import requests
 
+from .config import DEFAULTS
+
 _SESSION_ID = str(uuid.uuid4())
 
 
@@ -176,6 +178,8 @@ def ollama_chat(
         "options": {
             "temperature": 0.2,
             "num_ctx": int(config.get("llm_num_ctx", 16384)),
+            # Лимит слоёв на GPU — ограничивает пик VRAM (см. llm_num_gpu в конфиге).
+            "num_gpu": int(config.get("llm_num_gpu", DEFAULTS["llm_num_gpu"])),
         },
     }
     if json_mode:

@@ -157,6 +157,29 @@ class PipelineLlmTests(unittest.TestCase):
             with self.assertRaises(llm.OllamaError):
                 llm.ollama_chat(self.config, [{"role": "user", "content": "hi"}])
 
+    def test_ollama_chat_limits_gpu_layers(self) -> None:
+        """num_gpu в options ограничивает пик VRAM Ollama (см. llm_num_gpu)."""
+        ok = mock.Mock()
+        ok.status_code = 200
+        ok.json.return_value = {"message": {"content": "ok"}}
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(self.config, [{"role": "user", "content": "hi"}])
+        options = post.call_args.kwargs["json"]["options"]
+        self.assertEqual(options["num_gpu"], 22)
+
+        cfg = dict(self.config)
+        cfg["llm_num_gpu"] = 0
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(cfg, [{"role": "user", "content": "hi"}])
+        self.assertEqual(post.call_args.kwargs["json"]["options"]["num_gpu"], 0)
+
+        # значение по умолчанию, если ключа нет в конфиге
+        cfg = dict(self.config)
+        cfg.pop("llm_num_gpu", None)
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(cfg, [{"role": "user", "content": "hi"}])
+        self.assertEqual(post.call_args.kwargs["json"]["options"]["num_gpu"], 22)
+
     def test_ollama_embed_paths(self) -> None:
         cfg = dict(self.config)
         cfg["embedding_model"] = ""

@@ -46,6 +46,7 @@ DEFAULTS: dict[str, Any] = {
     "embedding_model": "",
     "embedding_provider": "ollama",
     "llm_num_ctx": 16384,
+    "llm_num_gpu": 22,
     "llm_timeout_seconds": 900,
     "summary_chunk_chars": 16000,
     "chunk_chars": 1400,
@@ -205,6 +206,12 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         result.get("glossary_apply_in_prompt"), "glossary_apply_in_prompt"
     )
     result["llm_num_ctx"] = _as_int(result.get("llm_num_ctx"), "llm_num_ctx", 512, 1048576)
+    # Слои модели, отдаваемые в GPU Ollama. Ограничивает пик VRAM: полный offload
+    # qwen2.5:7b (32 слоя) на карте 6 ГБ даёт пик ~5.3 ГБ и провоцирует зависания
+    # dxg в WSL; замеры при llm_num_ctx=16384: 24 слоя — ~4.7 ГБ, 22 — ~4.4 ГБ,
+    # 20 — ~4.0 ГБ, 0 — CPU без расхода VRAM. Цена лимита: генерация ~17 ток/с
+    # вместо ~35 и −7% на prefill.
+    result["llm_num_gpu"] = _as_int(result.get("llm_num_gpu"), "llm_num_gpu", 0, 1000)
     result["llm_timeout_seconds"] = _as_int(
         result.get("llm_timeout_seconds"), "llm_timeout_seconds", 10, 86400
     )
