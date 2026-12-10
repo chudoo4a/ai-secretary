@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS segments (
     start_sec REAL NOT NULL,
     end_sec REAL NOT NULL,
     speaker TEXT,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    text_raw TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_segments_meeting ON segments(meeting_id, start_sec);
@@ -207,7 +208,7 @@ CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_
 """
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -306,6 +307,12 @@ MIGRATIONS: list[tuple[int, str]] = [
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
+        """,
+    ),
+    (
+        14,
+        """
+        ALTER TABLE segments ADD COLUMN text_raw TEXT;
         """,
     ),
 ]
@@ -662,6 +669,7 @@ def replace_meeting_artifacts(
     clear_error: bool = False,
     task_token: str | None = None,
     task: str = "process",
+    expected_updated_at: str | None = None,
 ) -> bool:
     with connect(config) as conn:
         where = "id=?"
@@ -670,13 +678,18 @@ def replace_meeting_artifacts(
             col = _task_token_col(task)
             where += f" AND ({col}=? OR {col}='')"
             vals_guard.append(task_token)
+        if expected_updated_at is not None:
+            # Optimistic lock: строка не должна меняться между чтением и записью
+            # (гонка ручного backfill с claim задачи воркером).
+            where += " AND updated_at=?"
+            vals_guard.append(expected_updated_at)
         row = conn.execute(f"SELECT id FROM meetings WHERE {where}", tuple(vals_guard)).fetchone()
         if row is None:
             return False
         conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
         conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
         conn.executemany(
-            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) VALUES(?,?,?,?,?)",
+            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text, text_raw) VALUES(?,?,?,?,?,?)",
             [
                 (
                     meeting_id,
@@ -684,6 +697,7 @@ def replace_meeting_artifacts(
                     float(segment.get("end", segment.get("end_sec", 0.0))),
                     segment.get("speaker") or "",
                     segment.get("text", ""),
+                    segment.get("text_raw"),
                 )
                 for segment in segments
             ],
@@ -728,8 +742,14 @@ def replace_meeting_artifacts(
             col = _task_token_col(task)
             where_upd += f" AND ({col}=? OR {col}='')"
             vals.append(task_token)
+        if expected_updated_at is not None:
+            where_upd += " AND updated_at=?"
+            vals.append(expected_updated_at)
         cur = conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE {where_upd}", vals)
         ok = cur.rowcount > 0
+        if not ok:
+            # Откатываем удаление/вставку артефактов: запись не прошла по guard'у.
+            conn.rollback()
     if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
         _log_stale_task(config, meeting_id, task, task_token, 'replace_meeting_artifacts')
     return ok
@@ -1785,12 +1805,15 @@ def create_glossary_project(config: dict[str, Any], name: str, description: str 
         raise ValueError("Название проекта не может быть пустым")
     norm = normalize_glossary_name(clean)
     now = now_iso()
-    with connect(config) as conn:
-        cur = conn.execute(
-            "INSERT INTO glossary_projects(name, name_norm, description, created_at, updated_at) VALUES(?,?,?,?,?)",
-            (clean, norm, str(description or "").strip(), now, now),
-        )
-        return int(cur.lastrowid)
+    try:
+        with connect(config) as conn:
+            cur = conn.execute(
+                "INSERT INTO glossary_projects(name, name_norm, description, created_at, updated_at) VALUES(?,?,?,?,?)",
+                (clean, norm, str(description or "").strip(), now, now),
+            )
+            return int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("Проект с таким названием уже существует") from exc
 
 
 def update_glossary_project(config: dict[str, Any], project_id: int, name: str, description: str = "") -> bool:
@@ -1799,12 +1822,15 @@ def update_glossary_project(config: dict[str, Any], project_id: int, name: str, 
     if not clean:
         raise ValueError("Название проекта не может быть пустым")
     norm = normalize_glossary_name(clean)
-    with connect(config) as conn:
-        cur = conn.execute(
-            "UPDATE glossary_projects SET name=?, name_norm=?, description=?, updated_at=? WHERE id=?",
-            (clean, norm, str(description or "").strip(), now_iso(), project_id),
-        )
-        return cur.rowcount > 0
+    try:
+        with connect(config) as conn:
+            cur = conn.execute(
+                "UPDATE glossary_projects SET name=?, name_norm=?, description=?, updated_at=? WHERE id=?",
+                (clean, norm, str(description or "").strip(), now_iso(), project_id),
+            )
+            return cur.rowcount > 0
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("Проект с таким названием уже существует") from exc
 
 
 def delete_glossary_project(config: dict[str, Any], project_id: int) -> bool:

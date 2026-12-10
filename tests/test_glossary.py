@@ -6,6 +6,7 @@ from unittest import mock
 
 from secretary import config as cfg_mod
 from secretary import db
+from secretary import pipeline
 from secretary.glossary import apply_glossary_text, apply_glossary_to_segments, build_rules, glossary_prompt_block
 
 
@@ -220,10 +221,6 @@ class GlossaryDbTests(unittest.TestCase):
         self.assertEqual(db.list_all_glossary_terms(self.cfg), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class GlossaryPipelineTests(unittest.TestCase):
     """Stage 3-4: встройка в пайплайн и ретро-применение к готовым встречам."""
 
@@ -356,7 +353,218 @@ class GlossaryPipelineTests(unittest.TestCase):
         self.assertFalse(res["applied"])
         self.assertIn("терминов", res["reason"])
 
+    def test_backfill_reindexes_search(self):
+        """FTS-индекс (триггеры на chunks) должен отражать нормализованный текст."""
+        from secretary import pipeline
+        mid = self._make_done()
+        self.assertEqual(db.find_meetings(self.cfg, "WC-front"), [])
+        self.assertEqual([m["id"] for m in db.find_meetings(self.cfg, "висифронт")], [mid])
+
+        res = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertTrue(res["applied"], res)
+        self.assertEqual([m["id"] for m in db.find_meetings(self.cfg, "WC-front")], [mid])
+        self.assertEqual(db.find_meetings(self.cfg, "висифронт"), [])
+
 
 def mid_rand() -> str:
     import uuid
     return uuid.uuid4().hex[:8]
+
+
+class GlossarySafetyTests(unittest.TestCase):
+    """Идемпотентность, сырой текст, гонки, эмбеддинги, dry-run (замечания ревью)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.cfg = dict(cfg_mod.DEFAULTS)
+        self.cfg.update({
+            "db_path": str(root / "s.db"),
+            "watch_dir": str(root / "inbox"),
+            "library_dir": str(root / "lib"),
+            "reports_dir": str(root / "rep"),
+            "models_dir": str(root / "models"),
+            "embedding_model": "",
+            "chunk_chars": 1400,
+        })
+        for k in ("watch_dir", "library_dir", "reports_dir", "models_dir"):
+            Path(self.cfg[k]).mkdir(parents=True, exist_ok=True)
+        db.init_db(self.cfg)
+        self.term_id = db.create_glossary_term(
+            self.cfg, "WC-front", aliases=["висифронт"], description="фронт", project_id=None,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_done(self, text="это висифронт и больше ничего"):
+        src = Path(self.cfg["watch_dir"]) / "a.wav"
+        src.write_bytes(b"RIFF")
+        mid = db.insert_scanned(self.cfg, src, f"fp{mid_rand()}", 1, 1.0, "a", "2026-01-01")
+        db.claim_next_queued(self.cfg)
+        segs = [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": text}]
+        db.save_transcription(self.cfg, mid, segs, list(segs), text, 10.0, "ru")
+        db.save_summary(self.cfg, mid, "## S\nok", [], [], [])
+        db.finish_meeting(self.cfg, mid, str(Path(self.cfg["library_dir"]) / "m.md"))
+        return mid
+
+    # --- идемпотентность ---
+
+    def test_alias_inside_canonical_is_dropped(self):
+        # Алиас «ртк» входит в canonical «РТК Ключ» целым словом: замена породила
+        # бы «РТК Ключ Ключ» и размножалась при каждом прогоне.
+        rules = build_rules([{"id": 1, "canonical": "РТК Ключ", "aliases": ["ртк"], "enabled": 1}])
+        self.assertEqual(rules, [])
+        text, _, total = apply_glossary_text("ртк на встрече", rules)
+        self.assertEqual(text, "ртк на встрече")
+        self.assertEqual(total, 0)
+
+    def test_alias_inside_other_terms_canonical_is_dropped(self):
+        rules = build_rules([
+            {"id": 1, "canonical": "РТК Ключ", "aliases": [], "enabled": 1},
+            {"id": 2, "canonical": "Другое", "aliases": ["ртк ключ"], "enabled": 1},
+        ])
+        self.assertEqual([r.alias for r in rules], [])
+
+    def test_double_application_is_idempotent(self):
+        mid = self._make_done("обсудили висифронт")
+        first = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertTrue(first["applied"], first)
+        segs = db.get_segments(self.cfg, mid)
+        after_first = segs[0]["text"]
+
+        second = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertFalse(second["applied"], second)
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], after_first)
+        self.assertEqual(after_first, "обсудили WC-front")
+
+    # --- исходный ASR-текст ---
+
+    def test_text_raw_preserved_and_reapplied_from_raw(self):
+        mid = self._make_done("это висифронт")
+        res = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertTrue(res["applied"], res)
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это WC-front")
+        self.assertEqual(segs[0]["text_raw"], "это висифронт")
+
+        # Меняем каноническое написание: повторное применение идёт от сырого текста,
+        # иначе «висифронт» в уже нормализованном тексте просто не найдётся.
+        db.update_glossary_term(self.cfg, self.term_id, "WC Front", aliases=["висифронт"])
+        res2 = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertTrue(res2["applied"], res2)
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это WC Front")
+        self.assertEqual(segs[0]["text_raw"], "это висифронт")
+
+    # --- предпросмотр ---
+
+    def test_dry_run_does_not_write(self):
+        mid = self._make_done("это висифронт")
+        res = pipeline.apply_glossary_to_meeting(self.cfg, mid, dry_run=True)
+        self.assertFalse(res["applied"])
+        self.assertTrue(res["dry_run"])
+        self.assertTrue(res["changed"], res)
+        self.assertTrue(res["examples"], res)
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это висифронт")
+        self.assertIsNone(segs[0].get("text_raw"))
+
+    # --- гонки ---
+
+    def test_replace_guard_rejects_stale_updated_at(self):
+        mid = self._make_done("это висифронт")
+        meeting = db.get_meeting(self.cfg, mid)
+        ok = db.replace_meeting_artifacts(
+            self.cfg, mid,
+            [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": "x"}],
+            [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": "x"}],
+            "x",
+            expected_updated_at="1970-01-01T00:00:00",
+        )
+        self.assertFalse(ok)
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это висифронт")  # ничего не перезаписано
+        self.assertEqual(db.get_meeting(self.cfg, mid)["updated_at"], meeting["updated_at"])
+
+    def test_concurrent_change_aborts_backfill(self):
+        mid = self._make_done("это висифронт")
+        real_get = db.get_meeting
+
+        def stale_meeting(config, meeting_id):
+            row = real_get(config, meeting_id)
+            if row is not None:
+                row = dict(row)
+                row["updated_at"] = "1970-01-01T00:00:00"
+            return row
+
+        with mock.patch.object(db, "get_meeting", side_effect=stale_meeting):
+            res = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertFalse(res["applied"], res)
+        self.assertIn("конкурент", res["reason"])
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это висифронт")
+
+    # --- эмбеддинги ---
+
+    def test_embedding_failure_aborts_before_write(self):
+        mid = self._make_done("это висифронт")
+        self.cfg["embedding_model"] = "emb-model"
+        with mock.patch.object(pipeline.llm, "ollama_embed", side_effect=RuntimeError("down")):
+            res = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertFalse(res["applied"], res)
+        self.assertIn("эмбеддинги", res["reason"])
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это висифронт")  # артефакты не тронуты
+        self.assertEqual(db.find_meetings(self.cfg, "висифронт")[0]["id"], mid)
+
+    # --- встройка в process_meeting ---
+
+    def test_process_meeting_applies_glossary(self):
+        src = Path(self.cfg["watch_dir"]) / "p.wav"
+        src.write_bytes(b"RIFF")
+        stat = src.stat()
+        mid = db.insert_scanned(
+            self.cfg, src, f"fp{mid_rand()}", stat.st_size, stat.st_mtime, "p", "2026-02-01"
+        )
+        meeting = db.claim_next_queued(self.cfg)
+        segments = [{"start": 0.0, "end": 1.0, "speaker": "", "text": "обсудили висифронт"}]
+        summary = {"markdown": "## Итог\n- ок", "decisions": [], "tasks": [], "participants": []}
+        with mock.patch.object(pipeline, "decode_audio", return_value=[0.0] * 16000), \
+                mock.patch.object(pipeline, "transcribe", return_value=(segments, "ru", "cpu")), \
+                mock.patch.object(pipeline, "summarize_segments", return_value=summary), \
+                mock.patch.object(pipeline, "_add_embeddings"):
+            pipeline.process_meeting(self.cfg, meeting)
+
+        result = db.get_meeting(self.cfg, mid)
+        self.assertEqual(result["status"], "done", result.get("error"))
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "обсудили WC-front")
+        self.assertEqual(segs[0]["text_raw"], "обсудили висифронт")
+        self.assertIn("WC-front", result["transcript"])
+
+    # --- миграция ---
+
+    def test_migration_v14_adds_text_raw(self):
+        with db.connect(self.cfg) as conn:
+            conn.execute("DROP TABLE segments")
+            conn.execute(
+                "CREATE TABLE segments ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, "
+                "start_sec REAL NOT NULL, end_sec REAL NOT NULL, "
+                "speaker TEXT, text TEXT NOT NULL)"
+            )
+            conn.execute("PRAGMA user_version = 13")
+        db._INITIALIZED.discard(str(Path(self.cfg["db_path"]).expanduser().resolve()))
+        db.init_db(self.cfg)
+        with db.connect(self.cfg) as conn:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(segments)").fetchall()]
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        self.assertIn("text_raw", cols)
+        self.assertGreaterEqual(version, 14)
+
+
+if __name__ == "__main__":
+    unittest.main()

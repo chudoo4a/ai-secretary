@@ -746,18 +746,27 @@ def auto_register_unknown_speakers(
     return created
 
 
-def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
+def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int:
+    """Считает эмбеддинги для чанков, возвращает число успешно посчитанных.
+
+    Без embedding_model возвращает len(chunks) (ничего считать не нужно).
+    При первом сбое останавливается — частично посчитанные вектора не опасны,
+    так как вызывающий код решает, сохранять ли такой набор.
+    """
     if not config.get("embedding_model"):
-        return
+        return len(chunks)
+    done = 0
     for index, chunk in enumerate(chunks):
         try:
             vector = llm.ollama_embed(config, chunk["text"])
             chunk["embedding"] = json.dumps(vector)
+            done += 1
         except Exception as exc:
             logger.warning("Эмбеддинги недоступны, индексация без векторов: %s", exc)
             break
         if (index + 1) % 20 == 0:
             logger.info("Посчитано эмбеддингов: %s", index + 1)
+    return done
 
 
 def merge_participants_with_speakers(
@@ -1662,18 +1671,26 @@ def apply_glossary_to_meeting(
     meeting_id: int,
     *,
     rebuild_summary: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Ретро-применение справочника к уже обработанной встрече (Stage 4).
 
-    Переписывает текст сегментов, пересобирает транскрипт/чанки/эмбеддинги/markdown.
-    Доступно только для встреч в статусе done без активных задач; при
-    rebuild_summary ставит needs_resummary, конспект LLM не запускается здесь.
+    Правила применяются к исходному ASR-тексту (segments.text_raw, если есть) —
+    поэтому повторный запуск с новыми правилами идемпотентен, а прошлые замены
+    не «наслаиваются». Переписывает текст сегментов, пересобирает
+    транскрипт/чанки/эмбеддинги/markdown. Доступно только для встреч в статусе
+    done без активных задач; при rebuild_summary ставит needs_resummary, конспект
+    LLM не запускается здесь. dry_run=True — только расчёт и примеры замен,
+    без записи в БД.
     """
     result: dict[str, Any] = {
         "meeting_id": int(meeting_id),
         "applied": False,
+        "dry_run": bool(dry_run),
+        "changed": False,
         "replacements": 0,
         "segments_changed": 0,
+        "examples": [],
         "reason": "",
     }
     meeting = db.get_meeting(config, meeting_id)
@@ -1702,22 +1719,47 @@ def apply_glossary_to_meeting(
         return result
 
     # get_segments возвращает start_sec/end_sec — нормализуем к формату process_meeting.
-    norm_segments = [
-        {
-            "start": float(s.get("start_sec", s.get("start", 0.0))),
-            "end": float(s.get("end_sec", s.get("end", 0.0))),
-            "speaker": s.get("speaker") or "",
-            "text": s.get("text") or "",
-        }
-        for s in segments
-    ]
+    # За основу берём сырой ASR-текст (text_raw), чтобы повторное применение не
+    # зависело от предыдущих замен.
+    norm_segments: list[dict[str, Any]] = []
+    current_texts: list[str] = []
+    for s in segments:
+        raw = str(s.get("text_raw") or s.get("text") or "")
+        current_texts.append(str(s.get("text") or ""))
+        norm_segments.append(
+            {
+                "start": float(s.get("start_sec", s.get("start", 0.0))),
+                "end": float(s.get("end_sec", s.get("end", 0.0))),
+                "speaker": s.get("speaker") or "",
+                "text": raw,
+                "text_raw": raw,
+            }
+        )
+
     new_segments, stats = glossary.apply_glossary_to_segments(norm_segments, rules)
     replacements = int(stats.get("replacements") or 0)
     result["replacements"] = replacements
     result["segments_changed"] = int(stats.get("segments_changed") or 0)
     result["hits"] = stats.get("hits") or []
-    if replacements == 0:
-        result["reason"] = "совпадений не найдено"
+
+    changed_idx = [
+        i for i, seg in enumerate(new_segments)
+        if str(seg.get("text") or "") != current_texts[i]
+    ]
+    if not changed_idx:
+        result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
+        return result
+    result["changed"] = True
+    result["examples"] = [
+        {
+            "index": i,
+            "before": current_texts[i],
+            "after": str(new_segments[i].get("text") or ""),
+        }
+        for i in changed_idx[:5]
+    ]
+    if dry_run:
+        result["reason"] = "предпросмотр: изменения не записаны"
         return result
 
     try:
@@ -1726,10 +1768,18 @@ def apply_glossary_to_meeting(
         speaker_names = {}
     transcript = build_transcript_text(new_segments, speaker_names)
     chunks = build_chunks(new_segments, int(config.get("chunk_chars", 1400)))
-    try:
-        _add_embeddings(config, chunks)
-    except Exception:
-        logger.exception("Не удалось пересчитать эмбеддинги после справочника #%s", meeting_id)
+    if config.get("embedding_model"):
+        # Эмбеддинги считаются ДО записи: при сбое артефакты не трогаем, иначе
+        # векторный поиск по встрече молча обнуляется.
+        try:
+            computed = int(_add_embeddings(config, chunks))
+        except Exception:
+            computed = -1
+        if computed < len(chunks):
+            result["reason"] = (
+                f"эмбеддинги недоступны ({max(computed, 0)}/{len(chunks)}), артефакты не изменены"
+            )
+            return result
 
     needs_resummary = 1 if rebuild_summary else None
     ok = db.replace_meeting_artifacts(
@@ -1739,9 +1789,12 @@ def apply_glossary_to_meeting(
         chunks,
         transcript,
         needs_resummary=needs_resummary,
+        # Optimistic lock: если воркер успел изменить встречу между чтением и
+        # записью — не перетираем его работу.
+        expected_updated_at=str(meeting.get("updated_at") or ""),
     )
     if not ok:
-        result["reason"] = "артефакты не обновлены (конкурентное изменение)"
+        result["reason"] = "встреча изменилась во время обработки (конкурентный доступ)"
         return result
 
     try:
