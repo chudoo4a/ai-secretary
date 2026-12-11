@@ -17,7 +17,7 @@ from typing import Any
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
 from secretary.monitoring import log_metrics
-from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device
+from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device, apply_glossary_to_meeting
 from secretary.scanner import FolderScanner
 from secretary.utils import atomic_write_text, now_iso
 
@@ -528,6 +528,28 @@ def process_queue(
         if heartbeat is not None:
             heartbeat.state["meeting_id"] = None
         processed += 1
+    # Backfill: низкий приоритет, ограниченный бюджет за проход (не голодать основную очередь).
+    max_backfill = 3
+    for _ in range(max_backfill):
+        if stop_event and stop_event.is_set():
+            break
+        config = load_config()
+        job = db.claim_next_glossary_backfill_job(config)
+        if job is None:
+            break
+        if heartbeat is not None:
+            heartbeat.state["text"] = f"Справочник: встреча #{job.get('meeting_id')}"
+            heartbeat.state["meeting_id"] = int(job.get("meeting_id") or 0) or None
+        logger.info("Backfill справочника job #%s meeting #%s (attempt %s)", job.get("id"), job.get("meeting_id"), job.get("attempts"))
+        log_metrics(config, "glossary_backfill_job_claimed", job_id=int(job["id"]), meeting_id=int(job.get("meeting_id") or 0), attempt=int(job.get("attempts") or 0))
+        t0 = time.monotonic()
+        res = process_glossary_backfill_job(config, job)
+        dt = round(time.monotonic() - t0, 2)
+        _set_progress(config, heartbeat, f"Справочник: встреча #{job.get('meeting_id')}", 100, int(job.get("meeting_id") or 0) or None)
+        log_metrics(config, "glossary_backfill_job_duration", job_id=int(job["id"]), meeting_id=int(job.get("meeting_id") or 0), seconds=dt, status=str(res.get("status") or ""))
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = None
+        processed += 1
     _set_progress(config, heartbeat, "Ожидание", 0, None)
     return processed
 
@@ -651,6 +673,57 @@ def run_forever() -> int:
         guarded("PID-файл", lambda: remove_pid(pid_path))
         guarded("блокировка", lock.close)
     return 0
+
+
+def process_glossary_backfill_job(config: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+    """Обработать одно задание backfill справочника (очередь воркера)."""
+    job_id = int(job["id"])
+    meeting_id = int(job["meeting_id"])
+    stats: dict[str, Any] = {}
+    try:
+        stats = json.loads(job.get("stats_json") or "{}")
+    except Exception:
+        stats = {}
+    rebuild_summary = bool(stats.get("rebuild_summary"))
+    result: dict[str, Any] = {
+        "job_id": job_id,
+        "meeting_id": meeting_id,
+        "applied": False,
+        "replacements": 0,
+        "segments_changed": 0,
+        "reason": "",
+    }
+    try:
+        app_res = apply_glossary_to_meeting(config, meeting_id, rebuild_summary=rebuild_summary, dry_run=False)
+    except Exception as exc:
+        result["reason"] = f"ошибка при применении: {exc}"
+        db.finish_glossary_backfill_job(config, job_id, status="error", stats={**stats, **result}, error=result["reason"])
+        log_metrics(config, "glossary_backfill_job_error", job_id=job_id, meeting_id=meeting_id, error=result["reason"][:500])
+        return result
+
+    result.update({k: app_res.get(k) for k in ("applied", "replacements", "segments_changed", "reason", "changed") if k in app_res})
+    reason = str(result.get("reason") or "")
+    attempts = int(job.get("attempts") or 0)
+    max_attempts = 5
+    transient = reason.startswith("эмбеддинги недоступны") or reason.startswith("встреча изменилась") or reason.startswith("ошибка")
+    if app_res.get("applied"):
+        status = "done"
+        db.finish_glossary_backfill_job(config, job_id, status="done", stats={**stats, **result}, error="")
+    elif transient and attempts < max_attempts:
+        status = "queued"
+        db.requeue_glossary_backfill_job(config, job_id, error=reason, stats={**stats, **result, "requeued": True})
+    elif transient:
+        status = "error"
+        db.finish_glossary_backfill_job(config, job_id, status="error", stats={**stats, **result}, error=reason)
+    else:
+        # no-op / не применимо (нет терминов, выключено, не done, нет сегментов, уже соответствует)
+        status = "skipped"
+        db.finish_glossary_backfill_job(config, job_id, status="skipped", stats={**stats, **result}, error="")
+    result["status"] = status
+    log_metrics(config, "glossary_backfill_job_finished",
+                job_id=job_id, meeting_id=meeting_id, status=status, attempt=attempts, applied=bool(result.get("applied")), replacements=int(result.get("replacements") or 0))
+    logger.info("Backfill job #%s meeting #%s: %s (%s) attempt=%s", job_id, meeting_id, status, reason, attempts)
+    return result
 
 
 def main() -> int:

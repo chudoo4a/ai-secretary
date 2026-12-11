@@ -178,32 +178,35 @@ def _render_backfill(config: dict[str, Any]) -> None:
         "Подтверждаю изменение расшифровок",
         value=False,
         disabled=not selected,
-        help="Действие необратимо для текущего текста, но исходный ASR-текст сохраняется в segments.text_raw.",
+        help="Исходный ASR-текст сохраняется в segments.text_raw, но текущий текст будет переписан.",
     )
     if st.button(
-        "Применить", type="primary", disabled=not selected or not confirmed,
-        help="Сначала выполните предпросмотр и подтвердите изменение.",
+        "Поставить в очередь", type="primary", disabled=not selected or not confirmed,
+        help="Создаёт фоновые задания для воркера. Воркера запустите отдельно (./run.sh once / worker).",
     ):
-        applied = 0
-        replaced = 0
-        skipped: list[str] = []
-        for mid in selected_ids:
-            try:
-                res = apply_glossary_to_meeting(config, mid, rebuild_summary=rebuild)
-            except Exception as exc:
-                skipped.append(f"#{mid}: {exc}")
-                continue
-            if res.get("applied"):
-                applied += 1
-                replaced += int(res.get("replacements") or 0)
-            else:
-                skipped.append(f"#{mid}: {res.get('reason') or 'пропущено'}")
-        if applied:
-            _flash("success", f"Обновлено встреч: {applied}, замен: {replaced}")
+        enq = db.enqueue_glossary_backfill(config, selected_ids, rebuild_summary=rebuild)
+        created = enq.get("created_job_ids") or []
+        skipped = enq.get("skipped") or []
+        if created:
+            _flash("success", f"Поставлено в очередь заданий: {len(created)} (job ids: {', '.join(map(str, created[:10]))}{'…' if len(created)>10 else ''})")
         if skipped:
-            _flash("warning", "Пропущено:\n\n" + "\n".join(skipped))
+            _flash("warning", "Пропущено:\n\n" + "\n".join(f"#{s['meeting_id']}: {s['reason']}" for s in skipped))
         st.session_state.pop("glossary_preview", None)
         st.rerun()
+
+    # Статус заданий
+    jobs = db.list_glossary_backfill_jobs(config, limit=20)
+    if jobs:
+        with st.expander(f"Задания backfill (последние {len(jobs)})", expanded=False):
+            for j in jobs:
+                stats = j.get("stats") or {}
+                title = j.get("title") or j.get("file_name") or ""
+                line = f"#{j['id']} · meeting #{j['meeting_id']} · {j.get('status')} · {title}"
+                if stats.get("replacements") is not None:
+                    line += f" · замен: {stats.get('replacements')}"
+                if j.get("error"):
+                    line += f" · ошибка: {j['error'][:120]}"
+                st.write(line)
 
 
 def render_glossary(config: dict[str, Any]) -> None:
