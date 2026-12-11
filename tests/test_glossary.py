@@ -566,5 +566,169 @@ class GlossarySafetyTests(unittest.TestCase):
         self.assertGreaterEqual(version, 14)
 
 
+class GlossaryBackfillJobsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.cfg = dict(cfg_mod.DEFAULTS)
+        self.cfg.update({
+            "db_path": str(root / "s.db"),
+            "watch_dir": str(root / "inbox"),
+            "library_dir": str(root / "lib"),
+            "reports_dir": str(root / "rep"),
+            "models_dir": str(root / "models"),
+            "embedding_model": "",
+            "chunk_chars": 1400,
+        })
+        for k in ("watch_dir", "library_dir", "reports_dir", "models_dir"):
+            Path(self.cfg[k]).mkdir(parents=True, exist_ok=True)
+        db.init_db(self.cfg)
+        db.create_glossary_term(self.cfg, "WC-front", aliases=["висифронт"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_done(self, text="это висифронт"):
+        src = Path(self.cfg["watch_dir"]) / f"a{mid_rand()}.wav"
+        src.write_bytes(b"RIFF")
+        mid = db.insert_scanned(self.cfg, src, f"fp{mid_rand()}", 1, 1.0, "a", "2026-01-01")
+        db.claim_next_queued(self.cfg)
+        segs = [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": text}]
+        db.save_transcription(self.cfg, mid, segs, list(segs), text, 10.0, "ru")
+        db.save_summary(self.cfg, mid, "## S\nok", [], [], [])
+        db.finish_meeting(self.cfg, mid, str(Path(self.cfg["library_dir"]) / "m.md"))
+        return mid
+
+    def test_enqueue_claim_finish_job(self):
+        mid = self._make_done()
+        enq = db.enqueue_glossary_backfill(self.cfg, [mid], rebuild_summary=True)
+        self.assertEqual(len(enq["created_job_ids"]), 1)
+        self.assertEqual(enq["skipped"], [])
+        job = db.claim_next_glossary_backfill_job(self.cfg)
+        self.assertIsNotNone(job)
+        self.assertEqual(int(job["meeting_id"]), mid)
+        self.assertEqual(job["status"], "processing")
+        stats = json.loads(job["stats_json"])
+        self.assertTrue(stats["rebuild_summary"])
+        # second claim -> none
+        self.assertIsNone(db.claim_next_glossary_backfill_job(self.cfg))
+        db.finish_glossary_backfill_job(self.cfg, int(job["id"]), status="done", stats={"applied": True})
+        jobs = db.list_glossary_backfill_jobs(self.cfg)
+        self.assertEqual(jobs[0]["status"], "done")
+        self.assertTrue(jobs[0]["stats"]["applied"])
+
+    def test_enqueue_skips_duplicate_active_job(self):
+        mid = self._make_done()
+        db.enqueue_glossary_backfill(self.cfg, [mid])
+        enq2 = db.enqueue_glossary_backfill(self.cfg, [mid])
+        self.assertEqual(enq2["created_job_ids"], [])
+        self.assertIn("уже в очереди", enq2["skipped"][0]["reason"])
+
+    def test_migration_v16_adds_audit_columns(self):
+        with db.connect(self.cfg) as conn:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(meetings)").fetchall()]
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        self.assertIn("glossary_applied_at", cols)
+        self.assertIn("glossary_rules_hash", cols)
+        self.assertGreaterEqual(version, 16)
+
+    def test_apply_sets_audit_fields(self):
+        mid = self._make_done("это висифронт")
+        res = pipeline.apply_glossary_to_meeting(self.cfg, mid)
+        self.assertTrue(res["applied"], res)
+        self.assertTrue(res.get("rules_hash"))
+        meeting = db.get_meeting(self.cfg, mid)
+        self.assertTrue(meeting.get("glossary_applied_at"))
+        self.assertEqual(meeting.get("glossary_rules_hash"), res["rules_hash"])
+
+    def test_rename_project_updates_non_manual_meetings(self):
+        pid = db.create_glossary_project(self.cfg, "SSO")
+        src = Path(self.cfg["watch_dir"]) / "p.wav"
+        src.write_bytes(b"RIFF")
+        mid = db.insert_scanned(self.cfg, src, f"fp{mid_rand()}", 1, 1.0, "p", "2026-01-01")
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET project='SSO', project_manual=0 WHERE id=?", (mid,))
+        db.update_glossary_project(self.cfg, pid, "SSO v2", "")
+        meeting = db.get_meeting(self.cfg, mid)
+        self.assertEqual(meeting["project"], "SSO v2")
+
+    def test_recover_processing_resets_stuck_backfill_job(self):
+        mid = self._make_done()
+        enq = db.enqueue_glossary_backfill(self.cfg, [mid])
+        job = db.claim_next_glossary_backfill_job(self.cfg)
+        self.assertIsNotNone(job)
+        self.assertEqual(job["status"], "processing")
+        # simulate crash
+        db.recover_processing(self.cfg)
+        jobs = db.list_glossary_backfill_jobs(self.cfg)
+        self.assertEqual(jobs[0]["status"], "queued")
+        self.assertIn("прерван", jobs[0].get("error") or "")
+
+    def test_worker_processes_backfill_job(self):
+        import worker
+        mid = self._make_done("это висифронт")
+        db.enqueue_glossary_backfill(self.cfg, [mid], rebuild_summary=False)
+        job = db.claim_next_glossary_backfill_job(self.cfg)
+        self.assertIsNotNone(job)
+        res = worker.process_glossary_backfill_job(self.cfg, job)
+        self.assertEqual(res["status"], "done")
+        self.assertTrue(res["applied"])
+        meeting = db.get_meeting(self.cfg, mid)
+        self.assertTrue(meeting.get("glossary_applied_at"))
+        segs = db.get_segments(self.cfg, mid)
+        self.assertEqual(segs[0]["text"], "это WC-front")
+        self.assertEqual(segs[0]["text_raw"], "это висифронт")
+
+    def test_worker_skips_noop_job(self):
+        import worker
+        mid = self._make_done("ничего не совпадает")
+        db.enqueue_glossary_backfill(self.cfg, [mid])
+        job = db.claim_next_glossary_backfill_job(self.cfg)
+        res = worker.process_glossary_backfill_job(self.cfg, job)
+        self.assertEqual(res["status"], "skipped")
+
+    def test_migration_v14_to_v16(self):
+        # simulate v14 DB
+        with db.connect(self.cfg) as conn:
+            conn.execute("DROP TABLE IF EXISTS glossary_backfill_jobs")
+            # remove v16 columns if present (sqlite can't drop columns easily) - use fresh db approach
+        # fresh DB at v14: create manually
+        tmp2 = tempfile.TemporaryDirectory()
+        root = Path(tmp2.name)
+        cfg2 = dict(self.cfg)
+        cfg2.update({
+            "db_path": str(root / "s2.db"),
+            "watch_dir": str(root / "inbox"),
+            "library_dir": str(root / "lib"),
+            "reports_dir": str(root / "rep"),
+            "models_dir": str(root / "models"),
+        })
+        for k in ("watch_dir", "library_dir", "reports_dir", "models_dir"):
+            Path(cfg2[k]).mkdir(parents=True, exist_ok=True)
+        # build a v14-like DB
+        db.init_db(cfg2)
+        with db.connect(cfg2) as conn:
+            conn.execute("DROP TABLE IF EXISTS glossary_backfill_jobs")
+            # downgrade version to 14 and drop v16 columns simulation by recreating meetings
+            conn.execute("PRAGMA user_version = 14")
+        db_path = str(Path(cfg2["db_path"]).expanduser().resolve())
+        db._INITIALIZED.discard(db_path)
+        # ensure missing table triggers migration path
+        with db.connect(cfg2) as conn:
+            conn.execute("DROP TABLE IF EXISTS glossary_backfill_jobs")
+        db._INITIALIZED.discard(db_path)
+        db.init_db(cfg2)
+        with db.connect(cfg2) as conn:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(meetings)").fetchall()]
+            job_cols = [r[1] for r in conn.execute("PRAGMA table_info(glossary_backfill_jobs)").fetchall()]
+        self.assertGreaterEqual(version, 16)
+        self.assertIn("glossary_backfill_jobs", tables)
+        self.assertIn("glossary_applied_at", cols)
+        self.assertIn("glossary_rules_hash", cols)
+        self.assertIn("attempts", job_cols)
+        tmp2.cleanup()
+
 if __name__ == "__main__":
     unittest.main()
