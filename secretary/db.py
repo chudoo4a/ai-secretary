@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     processing_token TEXT NOT NULL DEFAULT '',
     resummary_token TEXT NOT NULL DEFAULT '',
     diarization_token TEXT NOT NULL DEFAULT '',
+    glossary_applied_at TEXT,
+    glossary_rules_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -205,10 +207,25 @@ CREATE TABLE IF NOT EXISTS glossary_terms (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
+
+CREATE TABLE IF NOT EXISTS glossary_backfill_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_backfill_meeting ON glossary_backfill_jobs(meeting_id);
+CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
 """
 
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 16
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -313,6 +330,36 @@ MIGRATIONS: list[tuple[int, str]] = [
         14,
         """
         ALTER TABLE segments ADD COLUMN text_raw TEXT;
+        """,
+    ),
+    (
+        15,
+        """
+        CREATE TABLE IF NOT EXISTS glossary_backfill_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'queued',
+            stats_json TEXT NOT NULL DEFAULT '{}',
+            error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_meeting ON glossary_backfill_jobs(meeting_id);
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
+        """,
+    ),
+    (
+        16,
+        """
+        ALTER TABLE meetings ADD COLUMN glossary_applied_at TEXT;
+        ALTER TABLE meetings ADD COLUMN glossary_rules_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN error TEXT NOT NULL DEFAULT '';
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN started_at TEXT;
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN finished_at TEXT;
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
         """,
     ),
 ]
@@ -650,6 +697,11 @@ def recover_processing(config: dict[str, Any]) -> int:
                 "WHERE needs_diarization=2 AND status='done'",
                 (now_iso(),),
             )
+        # glossary backfill jobs: зависший processing -> queued
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='queued', error='Backfill был прерван, запущен заново', updated_at=? WHERE status='processing'",
+            (now_iso(),),
+        )
         return int(cursor.rowcount)
 
 
@@ -670,6 +722,8 @@ def replace_meeting_artifacts(
     task_token: str | None = None,
     task: str = "process",
     expected_updated_at: str | None = None,
+    glossary_applied_at: str | None = None,
+    glossary_rules_hash: str | None = None,
 ) -> bool:
     with connect(config) as conn:
         where = "id=?"
@@ -736,6 +790,10 @@ def replace_meeting_artifacts(
             sets.append("error=NULL")
         elif error is not None:
             sets.append("error=?"); vals.append(str(error)[:5000])
+        if glossary_applied_at is not None:
+            sets.append("glossary_applied_at=?"); vals.append(glossary_applied_at)
+        if glossary_rules_hash is not None:
+            sets.append("glossary_rules_hash=?"); vals.append(str(glossary_rules_hash))
         vals.append(meeting_id)
         where_upd = "id=?"
         if task_token:
@@ -1824,10 +1882,25 @@ def update_glossary_project(config: dict[str, Any], project_id: int, name: str, 
     norm = normalize_glossary_name(clean)
     try:
         with connect(config) as conn:
+            old = conn.execute("SELECT name, name_norm FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
             cur = conn.execute(
                 "UPDATE glossary_projects SET name=?, name_norm=?, description=?, updated_at=? WHERE id=?",
                 (clean, norm, str(description or "").strip(), now_iso(), project_id),
             )
+            if cur.rowcount > 0 and old is not None:
+                old_norm = str(old["name_norm"] or "")
+                if old_norm and old_norm != norm:
+                    # Сохраняем привязку встреч к проекту по нормализованному имени.
+                    # Ручные проекты (project_manual=1) не трогаем.
+                    conn.execute(
+                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND lower(trim(project))=?",
+                        (clean, now_iso(), str(old["name"] or "").strip().lower()),
+                    )
+                    # fallback для старых записей с расхождением регистра/пробелов
+                    conn.execute(
+                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND project<>? AND trim(project)<>'' AND lower(trim(project))=?",
+                        (clean, now_iso(), clean, clean.lower()),
+                    )
             return cur.rowcount > 0
     except sqlite3.IntegrityError as exc:
         raise ValueError("Проект с таким названием уже существует") from exc
@@ -1951,6 +2024,117 @@ def delete_glossary_term(config: dict[str, Any], term_id: int) -> bool:
     with connect(config) as conn:
         cur = conn.execute("DELETE FROM glossary_terms WHERE id=?", (int(term_id),))
         return cur.rowcount > 0
+
+
+def enqueue_glossary_backfill(config: dict[str, Any], meeting_ids: list[int], *, rebuild_summary: bool = False) -> dict[str, Any]:
+    """Создаёт задания backfill для встреч (идемпотентно для queued/processing)."""
+    init_db(config)
+    now = now_iso()
+    created: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    with connect(config) as conn:
+        for mid in meeting_ids:
+            mid = int(mid)
+            row = conn.execute("SELECT id, status, needs_diarization, needs_resummary FROM meetings WHERE id=?", (mid,)).fetchone()
+            if row is None:
+                skipped.append({"meeting_id": mid, "reason": "встреча не найдена"})
+                continue
+            if str(row["status"] or "") != "done":
+                skipped.append({"meeting_id": mid, "reason": f"статус {row['status']!r} — доступно только для done"})
+                continue
+            if int(row["needs_diarization"] or 0) != 0 or int(row["needs_resummary"] or 0) != 0:
+                skipped.append({"meeting_id": mid, "reason": "есть незавершённая диаризация/пересборка конспекта"})
+                continue
+            stats = json.dumps({"rebuild_summary": bool(rebuild_summary)}, ensure_ascii=False)
+            # Атомарная дедупликация: вставка только если нет активного job.
+            cur = conn.execute(
+                "INSERT INTO glossary_backfill_jobs(meeting_id,status,stats_json,error,created_at,updated_at) "
+                "SELECT ?, 'queued', ?, '', ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM glossary_backfill_jobs WHERE meeting_id=? AND status IN ('queued','processing'))",
+                (mid, stats, now, now, mid),
+            )
+            if cur.rowcount == 1:
+                created.append(int(cur.lastrowid))
+            else:
+                existing = conn.execute(
+                    "SELECT id FROM glossary_backfill_jobs WHERE meeting_id=? AND status IN ('queued','processing') ORDER BY id DESC LIMIT 1",
+                    (mid,),
+                ).fetchone()
+                reason = f"уже в очереди (job #{existing['id']})" if existing else "не удалось создать задание"
+                skipped.append({"meeting_id": mid, "reason": reason})
+    return {"created_job_ids": created, "skipped": skipped}
+
+
+def list_glossary_backfill_jobs(config: dict[str, Any], *, limit: int = 50) -> list[dict[str, Any]]:
+    init_db(config)
+    limit = max(1, min(int(limit), 500))
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT j.*, m.title, m.file_name, m.status AS meeting_status "
+            "FROM glossary_backfill_jobs j LEFT JOIN meetings m ON m.id=j.meeting_id "
+            "ORDER BY j.id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    out = _rows(rows)
+    for item in out:
+        try:
+            item["stats"] = json.loads(item.get("stats_json") or "{}")
+        except Exception:
+            item["stats"] = {}
+    return out
+
+
+def claim_next_glossary_backfill_job(config: dict[str, Any]) -> dict[str, Any] | None:
+    init_db(config)
+    now = now_iso()
+    conn = connect(config)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM glossary_backfill_jobs WHERE status='queued' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        job = dict(row)
+        attempts = int(job.get("attempts") or 0) + 1
+        cur = conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='processing', attempts=?, started_at=?, updated_at=? WHERE id=? AND status='queued'",
+            (attempts, now, now, int(job["id"])),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return None
+        conn.commit()
+        job["status"] = "processing"
+        job["started_at"] = now
+        job["attempts"] = attempts
+        return job
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def finish_glossary_backfill_job(config: dict[str, Any], job_id: int, *, status: str, stats: dict[str, Any] | None = None, error: str = "") -> None:
+    init_db(config)
+    now = now_iso()
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status=?, stats_json=?, error=?, finished_at=?, updated_at=? WHERE id=?",
+            (status, json.dumps(stats or {}, ensure_ascii=False), str(error or "")[:5000], now, now, int(job_id)),
+        )
+
+
+def requeue_glossary_backfill_job(config: dict[str, Any], job_id: int, *, error: str = "", stats: dict[str, Any] | None = None) -> None:
+    init_db(config)
+    now = now_iso()
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='queued', stats_json=?, error=?, finished_at=NULL, updated_at=? WHERE id=?",
+            (json.dumps(stats or {}, ensure_ascii=False), str(error or "")[:5000], now, int(job_id)),
+        )
 
 
 def get_glossary_terms_for_meeting(config: dict[str, Any], meeting_project: str | None = None) -> list[dict[str, Any]]:

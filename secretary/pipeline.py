@@ -1709,6 +1709,7 @@ def apply_glossary_to_meeting(
         return result
 
     rules = load_glossary_rules(config, meeting)
+    result["rules_hash"] = glossary.rules_hash(rules)
     if not rules:
         result["reason"] = "нет применимых терминов (общие + проект встречи)"
         return result
@@ -1792,6 +1793,8 @@ def apply_glossary_to_meeting(
         # Optimistic lock: если воркер успел изменить встречу между чтением и
         # записью — не перетираем его работу.
         expected_updated_at=str(meeting.get("updated_at") or ""),
+        glossary_applied_at=db.now_iso(),
+        glossary_rules_hash=str(result.get("rules_hash") or ""),
     )
     if not ok:
         result["reason"] = "встреча изменилась во время обработки (конкурентный доступ)"
@@ -1816,3 +1819,17 @@ def apply_glossary_to_meeting(
         ", конспект на пересборку" if rebuild_summary else "",
     )
     return result
+
+
+def trigger_glossary_backfill(config: dict[str, Any], meeting_id: int, *, rebuild_summary: bool = False) -> dict[str, Any]:
+    """Создать задание backfill справочника для воркера (Stage 4 async)."""
+    res = db.enqueue_glossary_backfill(config, [int(meeting_id)], rebuild_summary=rebuild_summary)
+    created = res.get("created_job_ids") or []
+    skipped = res.get("skipped") or []
+    return {
+        "meeting_id": int(meeting_id),
+        "job_id": created[0] if created else None,
+        "created_job_ids": created,
+        "skipped": skipped,
+        "reason": "задание создано" if created else ((skipped[0]["reason"]) if skipped else "не удалось создать задание"),
+    }

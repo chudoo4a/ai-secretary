@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -96,6 +98,16 @@ def _compile_pattern(rules: list[GlossaryRule]) -> re.Pattern[str] | None:
     parts = [re.escape(r.alias) for r in rules]
     pattern = r"(?<!\w)(?:" + "|".join(parts) + r")(?!\w)"
     return re.compile(pattern, re.IGNORECASE)
+
+
+def rules_hash(rules: list[GlossaryRule]) -> str:
+    """Стабильный хэш набора правил для аудита применений."""
+    payload = [
+        {"id": r.term_id, "canonical": r.canonical, "alias": r.alias, "desc": r.description, "project_id": r.project_id}
+        for r in rules
+    ]
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def _replacement_map(rules: list[GlossaryRule]) -> dict[str, GlossaryRule]:

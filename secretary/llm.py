@@ -207,14 +207,24 @@ def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> lis
             return [float(v) for v in items[0]["embedding"]]
         raise LLMError("OpenAI-compatible API не вернул эмбеддинг")
 
+    options = {
+        "num_gpu": int(config.get("llm_num_gpu", DEFAULTS.get("llm_num_gpu", 0))),
+    }
+    keep_alive = config.get("llm_keep_alive")
     try:
-        data = _post_json(_base_url(config) + "/api/embed", {"model": model, "input": text}, timeout, {}, "Ollama")
+        payload: dict[str, Any] = {"model": model, "input": text, "options": options}
+        if keep_alive is not None and str(keep_alive).strip() != "":
+            payload["keep_alive"] = keep_alive
+        data = _post_json(_base_url(config) + "/api/embed", payload, timeout, {}, "Ollama")
         embeddings = data.get("embeddings")
         if isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list):
             return [float(value) for value in embeddings[0]]
     except LLMError:
         pass
-    data = _post_json(_base_url(config) + "/api/embeddings", {"model": model, "prompt": text}, timeout, {}, "Ollama")
+    payload2: dict[str, Any] = {"model": model, "prompt": text, "options": options}
+    if keep_alive is not None and str(keep_alive).strip() != "":
+        payload2["keep_alive"] = keep_alive
+    data = _post_json(_base_url(config) + "/api/embeddings", payload2, timeout, {}, "Ollama")
     embedding = data.get("embedding")
     if not isinstance(embedding, list):
         raise LLMError("Ollama не вернул эмбеддинг")
