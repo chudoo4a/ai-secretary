@@ -9,11 +9,13 @@
 - Streamlit-интерфейс: обзор, очередь, библиотека, чат, отчёты, настройки.
 - Папка входящих файлов с ожиданием стабильности и защитой от дублей.
 - Расшифровка через faster-whisper на GPU или CPU.
-- Опциональная диаризация через pyannote.audio.
-- Конспект через локальную Ollama.
+- Опциональная диаризация через pyannote.audio (CUDA/CPU), с защитой для WSL/GPU: изоляция в subprocess, per-window timeout и fallback на CPU при зависании окна.
+- Конспект через локальную Ollama; ограничение VRAM Ollama через `llm_num_gpu` (количество GPU-слоёв) в настройках.
+- Глоссарий терминов: правила замен/канонизации применяются к транскрипции и конспекту, есть dry-run предпросмотр и асинхронный backfill по готовым встречам (очередь в worker).
 - SQLite + FTS5 для поиска, опциональные эмбеддинги для семантического поиска.
 - Отчёты за период и Markdown-файлы встреч.
-- Каталог спикеров: ФИО, должность, проект, подчиненные, голосовые образцы с прослушиванием (автосопоставление по голосу пока не включено).
+- Каталог спикеров: ФИО, должность, проект, подчинённые, голосовые образцы с прослушиванием.
+- Логи обработки и метрики (`logs/metrics.jsonl`), включая GPU util/mem/temp/power и этапы диаризации.
 
 ## Требования
 
@@ -43,6 +45,14 @@ uv pip install --python .venv/bin/python -r requirements-optional.txt
 Затем примите условия моделей `pyannote/speaker-diarization-3.1` и
 `pyannote/segmentation-3.0` на Hugging Face, создайте read-токен и укажите его
 в «Настройках» приложения. Включите «Разделять спикеров (pyannote)».
+
+### Безопасность диаризации (WSL/GPU)
+
+- В WSL CUDA diarization по умолчанию **не** используется автоматически; явный CUDA в WSL блокируется без `diarization_allow_cuda_wsl=true`.
+- После inflight/crash/hang CUDA diarization ставится persisted safety block (`diarization_cuda_blocked`) до ручной проверки.
+- Chunked CUDA diarization выполняется в отдельном subprocess; при таймауте/зависании окна оставшиеся окна могут быть обработаны CPU fallback.
+- Диаризационный pipeline переиспользуется внутри прогона (без перезагрузки на каждое окно).
+- **Ограничение**: hard hang WSL/dxg/GPU драйвера не может быть гарантированно устранён из userspace. Для максимальной стабильности используйте CPU diarization.
 
 ## Запуск
 
@@ -88,24 +98,8 @@ Markdown и отчёты создаются с приватными правам
 - По умолчанию используется `medium` как компромисс качества и нагрузки;
   `large-v3` требует достаточной видеопамяти, на слабом GPU используйте `tiny`
   или `small`.
-- Диаризация не входит в базовую установку.
+- Диаризация не входит в базовую установку; CUDA diarization в WSL нестабильна на уровне драйвера (см. раздел безопасности).
 - Отчёты и чат используют только сохранённые расшифровки и конспекты.
-
-## Проверка
-
-```bash
-.venv/bin/python -m compileall -q app.py worker.py secretary tests
-.venv/bin/python -m unittest discover -s tests -v
-bash -n run.sh setup.sh
-```
-
-Текущее покрытие автотестов (50 тестов):
-
-- `tests/test_core.py` — утилиты, конфиг, сканер/очередь, транскрипция/FTS/Markdown, отчёты, retry/resummary guards, интеграция `process_meeting`.
-- `tests/test_app.py` — smoke AppTest: обзор, очередь, библиотека, спикеры, настройки, отображение готовой встречи.
-- `tests/test_worker.py` — lock contention, PID, guarded, `process_queue`, `run_once`, `run_migrate`.
-- `tests/test_pipeline_llm.py` — `decode_audio`, `assign_speakers/build_chunks`, diarize env restore/mock, ошибки Ollama chat/embed.
-- `tests/test_db_extra.py` — `init_db` идемпотентность/конкурентность, `worker_status/kv`, `recover_processing`, фильтры дат/статусов, CRUD спикеров/образцов.
 
 ## Структура
 
@@ -115,11 +109,4 @@ bash -n run.sh setup.sh
 - `tests/` — unit- и интеграционные проверки.
 - `run.sh`, `setup.sh` — запуск и установка.
 - `AGENTS.md` — правила разработки и ревью.
-
-
-## Diarization safety (WSL/GPU)
-
-- В WSL CUDA diarization по умолчанию **не** используется автоматически; явный CUDA в WSL блокируется без `diarization_allow_cuda_wsl=true`.
-- После inflight/crash/hang CUDA diarization ставится persisted safety block (`diarization_cuda_blocked`) до ручной проверки.
-- В processing path CUDA diarization по умолчанию откладывается в отдельную очередь; inline diarization запускается в отдельном subprocess с timeout.
-- **Ограничение**: hard hang WSL/dxg/GPU драйвера не может быть гарантированно устранён из userspace. Для максимальной безопасности используйте CPU diarization.
+- `docs/` — заметки и артефакты прогонов.
