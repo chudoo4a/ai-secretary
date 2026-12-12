@@ -303,31 +303,32 @@ def resolve_diarization_device(config: dict[str, Any], *, allow_wsl_cuda: bool =
     return "cpu"
 
 
-def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
+def load_diarization_pipeline(config: dict[str, Any], device: str | None = None) -> Any:
+    """Загружает pyannote pipeline один раз (для переиспользования по окнам)."""
+    import time as _t
     from pyannote.audio import Pipeline
     import torch
 
     token = config.get("hf_token") or ""
     if not token:
         raise RuntimeError("для диаризации нужен HF-токен в настройках")
-    diar_device = resolve_diarization_device(config)
+    diar_device = device or resolve_diarization_device(config)
     log_metrics(config, "diarize_device_resolved", diarization_device=diar_device, requested=config.get("diarization_device", "auto"), wsl=is_wsl(), include_torch=True)
     previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
     os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+    t0 = _t.monotonic()
+    logger.info("diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=%s", diar_device)
     try:
         try:
-            pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", token=token
-            )
+            pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1", token=token)
         except TypeError:
-            pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", use_auth_token=token
-            )
+            pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1", use_auth_token=token)
     finally:
         if previous is None:
             os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
         else:
             os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
+    logger.info("diarize: pipeline загружен за %.1fs", _t.monotonic() - t0)
     if diar_device == "cuda" and torch.cuda.is_available():
         mem_frac = float(config.get("diarization_cuda_memory_fraction", 0.6) or 0.6)
         mem_frac = min(max(mem_frac, 0.2), 0.95)
@@ -343,34 +344,60 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
             pass
         logger.warning("Diarization использует CUDA (mem_fraction=%s, риск hard hang в WSL/driver).", mem_frac)
         log_metrics(config, "diarize_cuda_enabled", mem_fraction=mem_frac, wsl=is_wsl(), include_torch=True)
+        logger.info("diarize: перенос pipeline на CUDA...")
         pipeline.to(torch.device("cuda"))
+        logger.info("diarize: pipeline на CUDA")
     else:
         try:
             pipeline.to(torch.device("cpu"))
         except Exception:
             pass
+        logger.info("diarize: pipeline на CPU")
+    return pipeline
+
+
+def run_diarization_pipeline(config: dict[str, Any], pipeline: Any, audio: Any, *, device: str | None = None) -> list[tuple[float, float, str]]:
+    """Инференс диаризации на уже загруженном pipeline."""
+    import time as _t
     handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     wav_path = Path(handle.name)
     handle.close()
     try:
         _write_wav(audio, wav_path)
+        audio_sec = float(len(audio)) / 16000.0 if hasattr(audio, '__len__') else -1
+        logger.info("diarize: старт inference (%.1fs аудио, device=%s)", audio_sec, device or "?")
+        log_metrics(config, "diarize_inference_start", device=device or "?", audio_sec=round(audio_sec, 2), include_torch=True)
+        t_inf = _t.monotonic()
         output = pipeline(str(wav_path))
+        logger.info("diarize: inference завершён за %.1fs", _t.monotonic() - t_inf)
+        log_metrics(config, "diarize_inference_done", device=device or "?", seconds=round(_t.monotonic() - t_inf, 2), include_torch=True)
         annotation = getattr(output, "speaker_diarization", output)
         turns = [
             (float(turn.start), float(turn.end), str(label))
             for turn, _, label in annotation.itertracks(yield_label=True)
         ]
+        logger.info("diarize: извлечено реплик=%s", len(turns))
     finally:
         try:
             wav_path.unlink(missing_ok=True)
         except OSError:
             pass
-        del pipeline
-        gc.collect()
-        _clear_torch_cuda_cache()
     if not turns:
         raise RuntimeError("диаризация не нашла реплик")
     return turns
+
+
+def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
+    """Совместимый wrapper: загрузка pipeline + один инференс."""
+    device = resolve_diarization_device(config)
+    pipeline = load_diarization_pipeline(config, device=device)
+    try:
+        return run_diarization_pipeline(config, pipeline, audio, device=device)
+    finally:
+        del pipeline
+        gc.collect()
+        _clear_torch_cuda_cache()
+        logger.info("diarize: cleanup done")
 
 
 def _reconcile_chunked_turns(config: dict[str, Any], audio: Any, turns_by_window: list[tuple[float, list[tuple[float, float, str]]]]) -> list[tuple[float, float, str]]:
@@ -1426,6 +1453,71 @@ def process_meeting(
         raise
 
 
+def _diarize_windows_worker(config: dict[str, Any], windows: list[tuple[int, float, Any]], device: str, out_q: Any) -> None:
+    """Subprocess worker: loads pipeline once, processes windows sequentially."""
+    import time
+    try:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    except Exception:
+        pass
+    try:
+        pipeline = load_diarization_pipeline(config, device=device)
+        try:
+            for idx, _offset, chunk_audio in windows:
+                t0 = time.monotonic()
+                turns = run_diarization_pipeline(config, pipeline, chunk_audio, device=device)
+                out_q.put({"ok": True, "idx": idx, "turns": [(float(a), float(b), str(c)) for a, b, c in turns], "seconds": round(time.monotonic() - t0, 2)})
+        finally:
+            del pipeline
+            gc.collect()
+            _clear_torch_cuda_cache()
+    except Exception as exc:
+        try:
+            out_q.put({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        except Exception:
+            pass
+
+
+def _run_diarization_windows(config: dict[str, Any], windows: list[tuple[int, float, Any]], device: str, *, window_timeout: int) -> dict[int, list[tuple[float, float, str]]]:
+    """Run windows with per-window timeout (subprocess). Returns {idx: turns}."""
+    import multiprocessing as _mp
+    ctx = _mp.get_context("spawn")
+    out_q: Any = ctx.Queue()
+    # strip audio from metadata for logging; pass as (idx, offset, audio)
+    proc = ctx.Process(target=_diarize_windows_worker, args=(config, windows, device, out_q), daemon=True)
+    proc.start()
+    results: dict[int, list[tuple[float, float, str]]] = {}
+    pending = {idx for idx, _, _ in windows}
+    try:
+        for idx, offset, _chunk in windows:
+            if idx not in pending:
+                continue
+            try:
+                msg = out_q.get(timeout=window_timeout)
+            except Exception:
+                raise TimeoutError(f"diarization window {idx+1} timeout after {window_timeout}s (device={device})")
+            if not isinstance(msg, dict):
+                raise RuntimeError(f"unexpected worker message: {msg!r}")
+            if not msg.get("ok"):
+                raise RuntimeError(str(msg.get("error") or "diarization worker failed"))
+            got_idx = int(msg["idx"])
+            results[got_idx] = [(float(a), float(b), str(c)) for a, b, c in msg.get("turns") or []]
+            pending.discard(got_idx)
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+        proc.join(timeout=10)
+        if proc.is_alive():
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            proc.join(timeout=5)
+    if pending:
+        raise RuntimeError(f"diarization worker ended without results for windows: {sorted(pending)}")
+    return results
+
+
 def diarize_meeting(
     config: dict[str, Any],
     meeting: dict[str, Any],
@@ -1466,23 +1558,117 @@ def diarize_meeting(
         if duration > window:
             # chunked diarization: process windows to reduce hang/OOM risk
             sr = 16000
-            turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
             chunks_n = max(1, int(math.ceil(len(audio) / (sr * window))))
+            window_timeout = int(config.get("diarization_window_timeout_seconds", max(300, window * 6)) or max(300, window * 6))
+            window_timeout = max(120, min(window_timeout, 3600))
+            logger.info("diarize_meeting #%s: chunked diarization chunks=%s window=%ss device=%s duration=%.1fs timeout=%ss", meeting_id, chunks_n, window, diar_device, duration, window_timeout)
+            windows: list[tuple[int, float, Any]] = []
             for idx in range(chunks_n):
                 s0 = idx * sr * window
                 e0 = min(len(audio), (idx + 1) * sr * window)
-                offset = s0 / sr
-                report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
-                log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device=diar_device, include_torch=True)
-                chunk_audio = audio[s0:e0]
+                windows.append((idx, s0 / sr, audio[s0:e0]))
+
+            results: dict[int, list[tuple[float, float, str]]] = {}
+            # CUDA path: isolated subprocess (killable) with pipeline reuse inside worker.
+            if diar_device == "cuda":
+                import multiprocessing as _mp
+                ctx = _mp.get_context("spawn")
+                out_q: Any = ctx.Queue()
+                proc = ctx.Process(target=_diarize_windows_worker, args=(config, windows, "cuda", out_q), daemon=True)
+                logger.info("diarize_meeting #%s: starting CUDA worker pid will be assigned, windows=%s", meeting_id, chunks_n)
+                proc.start()
+                logger.info("diarize_meeting #%s: CUDA worker started pid=%s", meeting_id, proc.pid)
                 try:
-                    turns = diarize(config, chunk_audio)
+                    for idx, offset, _chunk in windows:
+                        report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                        log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device="cuda", include_torch=True)
+                        try:
+                            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "worker_pid": proc.pid, "device": "cuda", "window": idx+1, "windows": chunks_n}))
+                        except Exception:
+                            pass
+                        logger.info("diarize_meeting #%s: window %s/%s start (%.1fs..%.1fs)", meeting_id, idx+1, chunks_n, offset, min(offset + window, duration))
+                        try:
+                            msg = out_q.get(timeout=window_timeout)
+                        except Exception as exc:
+                            logger.error("diarize_meeting #%s: CUDA window %s/%s timeout/hang after %ss: %s", meeting_id, idx+1, chunks_n, window_timeout, exc)
+                            log_metrics(config, "diarize_window_timeout", meeting_id=meeting_id, window=idx+1, windows=chunks_n, timeout_sec=window_timeout, device="cuda")
+                            # kill hung worker
+                            try:
+                                if proc.is_alive():
+                                    proc.terminate()
+                                    proc.join(timeout=10)
+                                if proc.is_alive():
+                                    proc.kill()
+                                    proc.join(timeout=5)
+                            except Exception:
+                                pass
+                            # fallback remaining windows to CPU
+                            remaining = [(i, off, ch) for i, off, ch in windows if i not in results and i != idx]
+                            # include current timed-out idx
+                            if idx not in results:
+                                remaining = [(i, off, ch) for i, off, ch in windows if i >= idx and i not in results]
+                            logger.warning("diarize_meeting #%s: fallback to CPU for %s windows after CUDA hang", meeting_id, len(remaining))
+                            log_metrics(config, "diarize_cpu_fallback", meeting_id=meeting_id, from_window=idx+1, remaining=len(remaining))
+                            cpu_pipeline = load_diarization_pipeline(config, device="cpu")
+                            try:
+                                for j, off2, ch2 in remaining:
+                                    report(f"Разделение спикеров (CPU fallback): окно {j+1}/{chunks_n}", 20 + int(50 * j / max(chunks_n, 1)))
+                                    log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=j+1, windows=chunks_n, window_seconds=window, device="cpu", include_torch=True)
+                                    try:
+                                        db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "device": "cpu_fallback", "window": j+1, "windows": chunks_n}))
+                                    except Exception:
+                                        pass
+                                    logger.info("diarize_meeting #%s: CPU fallback window %s/%s start", meeting_id, j+1, chunks_n)
+                                    turns = run_diarization_pipeline(config, cpu_pipeline, ch2, device="cpu")
+                                    results[j] = [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]
+                                    logger.info("diarize_meeting #%s: CPU fallback window %s/%s done turns=%s", meeting_id, j+1, chunks_n, len(turns))
+                                    log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=j+1, windows=chunks_n, turns=len(turns), device="cpu")
+                            finally:
+                                del cpu_pipeline
+                                gc.collect()
+                            break
+                        if not isinstance(msg, dict) or not msg.get("ok"):
+                            err = (msg or {}).get("error") if isinstance(msg, dict) else f"unexpected worker message: {msg!r}"
+                            raise RuntimeError(str(err or "diarization worker failed"))
+                        got_idx = int(msg["idx"])
+                        turns = [(float(a), float(b), str(c)) for a, b, c in msg.get("turns") or []]
+                        results[got_idx] = turns
+                        logger.info("diarize_meeting #%s: window %s/%s done turns=%s seconds=%s", meeting_id, got_idx+1, chunks_n, len(turns), msg.get("seconds"))
+                        log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=got_idx+1, windows=chunks_n, turns=len(turns), device="cuda", seconds=msg.get("seconds"), include_torch=True)
                 finally:
-                    del chunk_audio
+                    if proc.is_alive():
+                        proc.terminate()
+                        proc.join(timeout=10)
+                    if proc.is_alive():
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        proc.join(timeout=5)
+            else:
+                # CPU path: in-process, reuse pipeline
+                cpu_pipeline = load_diarization_pipeline(config, device="cpu")
+                try:
+                    for idx, offset, chunk_audio in windows:
+                        report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                        log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device="cpu")
+                        try:
+                            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "device": "cpu", "window": idx+1, "windows": chunks_n}))
+                        except Exception:
+                            pass
+                        logger.info("diarize_meeting #%s: window %s/%s start (%.1fs..%.1fs)", meeting_id, idx+1, chunks_n, offset, min(offset + window, duration))
+                        turns = run_diarization_pipeline(config, cpu_pipeline, chunk_audio, device="cpu")
+                        results[idx] = [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]
+                        logger.info("diarize_meeting #%s: window %s/%s done turns=%s", meeting_id, idx+1, chunks_n, len(turns))
+                        log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=idx+1, windows=chunks_n, turns=len(turns), device="cpu")
+                finally:
+                    del cpu_pipeline
                     gc.collect()
                     _clear_torch_cuda_cache()
-                turns_by_window.append((offset, [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]))
-                log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=idx+1, windows=chunks_n, turns=len(turns), device=diar_device, include_torch=True)
+
+            turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
+            for idx, offset, _chunk in windows:
+                turns_by_window.append((offset, results.get(idx, [])))
             report("Склейка спикеров между окнами", 72)
             turns_all = _reconcile_chunked_turns(config, audio, turns_by_window)
         else:

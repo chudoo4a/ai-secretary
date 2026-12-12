@@ -258,7 +258,7 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
         g0 = gpu[0] if gpu else {}
         proc = rec.get("process", {})
         logger.info(
-            "METRICS event=%s mem=%s/%sMB swap=%sMB gpu=%sMB/%sMB util=%s%% rss=%sMB load=%s",
+            "METRICS event=%s mem=%s/%sMB swap=%sMB gpu=%sMB/%sMB util=%s%% temp=%sC power=%sW rss=%sMB load=%s",
             event,
             rec.get("mem_used_mb"),
             rec.get("mem_total_mb"),
@@ -266,6 +266,8 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
             g0.get("mem_used_mb", "?"),
             g0.get("mem_total_mb", "?"),
             g0.get("util_gpu_pct", "?"),
+            g0.get("temp_c", "?"),
+            g0.get("power_w", "?"),
             round(int(proc.get("VmRSS", 0)) / 1024 / 1024, 1) if proc.get("VmRSS") else "?",
             rec.get("load_1m"),
         )
