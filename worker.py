@@ -17,16 +17,12 @@ from typing import Any
 from secretary import db
 from secretary.config import ROOT, ConfigError, ensure_dirs, load_config
 from secretary.monitoring import log_metrics
-from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device
+from secretary.pipeline import diarize_meeting, is_wsl, resummarize_meeting, resolve_diarization_device, apply_glossary_to_meeting
 from secretary.scanner import FolderScanner
-from secretary.utils import atomic_write_text
+from secretary.utils import atomic_write_text, now_iso
 
 logger = logging.getLogger("worker")
 os.umask(0o077)
-
-
-def now_iso() -> str:
-    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 class Heartbeat:
@@ -110,10 +106,79 @@ def guarded(label: str, action: Any) -> None:
 def _set_progress(config: dict[str, Any], heartbeat: Heartbeat | None, stage: str, progress: int, meeting_id: int | None = None) -> None:
     if heartbeat is not None:
         heartbeat.state["text"] = stage
+        if meeting_id is not None:
+            heartbeat.state["meeting_id"] = meeting_id
+        elif progress >= 100:
+            heartbeat.state["meeting_id"] = None
     db.kv_set(config, "worker_stage", stage)
     db.kv_set(config, "worker_progress", str(int(progress)))
     db.kv_set(config, "worker_progress_at", now_iso())
     db.kv_set(config, "worker_meeting_id", "" if meeting_id is None else str(meeting_id))
+
+
+def reconcile_artifacts(config: dict[str, Any]) -> dict[str, int]:
+    stats = {"checked": 0, "missing_markdown": 0, "markdown_repaired": 0, "stale_processing_tokens": 0, "stale_resummary_tokens": 0, "stale_diarization_tokens": 0}
+    try:
+        meetings = db.list_meetings(config, limit=5000)
+    except Exception:
+        logger.exception("reconcile: не удалось получить список встреч")
+        return stats
+    now = time.time()
+    proc_timeout = int(config.get("process_timeout_seconds", 7200) or 7200)
+    stale_after = max(300, proc_timeout + 300)
+    for m in meetings:
+        stats["checked"] += 1
+        mid = int(m.get("id") or 0)
+        status = str(m.get("status") or "")
+        md = str(m.get("markdown_path") or "").strip()
+        if status == "done":
+            try:
+                md_path = Path(md) if md else None
+                missing = (not md) or (
+                    md_path is not None
+                    and (not md_path.exists() or not md_path.is_file() or md_path.stat().st_size == 0)
+                )
+                if missing:
+                    stats["missing_markdown"] += 1
+                    logger.warning("reconcile: meeting #%s missing/empty markdown %s", mid, md or "<empty>")
+                    # best-effort repair: regenerate markdown from DB at the canonical library path
+                    from secretary import pipeline
+                    new_path = pipeline.write_markdown(config, mid)
+                    stats["markdown_repaired"] += 1
+                    logger.info("reconcile: repaired markdown for meeting #%s -> %s", mid, new_path)
+            except Exception:
+                logger.exception("reconcile: markdown check/repair failed for meeting #%s", mid)
+        try:
+            upd = datetime.fromisoformat(str(m.get("updated_at") or "")).timestamp()
+        except Exception:
+            upd = now
+        age = max(0, now - upd)
+        if int(m.get("needs_resummary") or 0) == 2 and age > stale_after:
+            stats["stale_resummary_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale resummary claim age=%ss", mid, int(age))
+            try:
+                with db.connect(config) as conn:
+                    conn.execute("UPDATE meetings SET needs_resummary=1, resummary_token='', updated_at=? WHERE id=? AND needs_resummary=2", (now_iso(), mid))
+            except Exception:
+                logger.exception("reconcile: failed to reset stale resummary #%s", mid)
+        if int(m.get("needs_diarization") or 0) == 2 and age > stale_after:
+            stats["stale_diarization_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale diarization claim age=%ss", mid, int(age))
+            try:
+                with db.connect(config) as conn:
+                    conn.execute("UPDATE meetings SET needs_diarization=1, diarization_token='', updated_at=? WHERE id=? AND needs_diarization=2", (now_iso(), mid))
+            except Exception:
+                logger.exception("reconcile: failed to reset stale diarization #%s", mid)
+        if status == "processing" and age > stale_after:
+            stats["stale_processing_tokens"] += 1
+            logger.warning("reconcile: meeting #%s stale processing age=%ss", mid, int(age))
+    if any(stats[k] for k in stats if k != "checked"):
+        try:
+            db.kv_set(config, "last_reconcile", json.dumps({**stats, "ts": now_iso()}, ensure_ascii=False))
+        except Exception:
+            pass
+        log_metrics(config, "reconcile_issues", **stats)
+    return stats
 
 
 def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], queue: Any) -> None:
@@ -174,13 +239,17 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
             if mid is not None:
                 try:
                     conn.execute(
-                        "UPDATE meetings SET needs_diarization=0, error=?, updated_at=? WHERE id=?",
+                        "UPDATE meetings SET needs_diarization=0, "
+                        "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                        "error=?, updated_at=? WHERE id=?",
                         (msg[:5000], now_iso(), int(mid)),
                     )
                 except Exception:
                     pass
             conn.execute(
-                "UPDATE meetings SET needs_diarization=0, error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                "UPDATE meetings SET needs_diarization=0, "
+                "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
                 (msg[:5000], now_iso()),
             )
     # Whisper CUDA safety (default mitigation): if process was inflight on CUDA in WSL, block whisper CUDA.
@@ -272,11 +341,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     if task == "diarize":
                         db.kv_set(config, "worker_last_error", str(err)[:500])
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
-                            with db.connect(config) as conn:
-                                conn.execute(
-                                    "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                    (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                                )
+                            db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                     else:
                         if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "error"):
                             db.fail_meeting(config, meeting_id, err, "subprocess_error", task_token=str(meeting.get('processing_token') or '') or None)
@@ -294,11 +359,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                 if task == "diarize":
                     db.kv_set(config, "worker_last_error", str(err)[:500])
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
-                        with db.connect(config) as conn:
-                            conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                            )
+                        db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "crash"):
                         db.fail_meeting(config, meeting_id, err, "subprocess_crash", task_token=str(meeting.get('processing_token') or '') or None)
@@ -323,11 +384,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     proc.join(timeout=5)
                 if task == "diarize":
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
-                        with db.connect(config) as conn:
-                            conn.execute(
-                                "UPDATE meetings SET needs_diarization=0, error=?, updated_at=?, diarization_token='' WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
-                                (f"Диаризация не выполнена: {err}"[:5000], now_iso(), meeting_id, str(meeting.get('diarization_token') or '')),
-                            )
+                        db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
                 else:
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         db.fail_meeting(config, meeting_id, err, "timeout", task_token=str(meeting.get('processing_token') or '') or None)
@@ -368,7 +425,7 @@ def process_queue(
         done = db.get_meeting(config, int(meeting["id"]))
         tok = str(meeting.get("processing_token") or "")
         if tok and done and str(done.get("processing_token") or "") not in ("", tok):
-            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="process", token=tok[:8])
+            pass
         elif done and done.get("status") == "done":
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
@@ -409,7 +466,8 @@ def process_queue(
             logger.exception("Ошибка пересборки конспекта #%s", meeting["id"])
         dt=round(time.monotonic()-t0,2)
         done = db.get_meeting(config, int(meeting["id"]))
-        if ok and done and not done.get("error"):
+        final_err = str((done or {}).get("error") or "")
+        if ok and done and not final_err.startswith("Конспект не пересобран"):
             db.kv_set(config, "worker_last_done_id", str(done["id"]))
             db.kv_set(config, "worker_last_done_name", str(done.get("file_name") or ""))
             _set_progress(config, heartbeat, f"Конспект готов: {name}", 100, int(meeting["id"]))
@@ -441,7 +499,7 @@ def process_queue(
         errtxt = str((done or {}).get("error") or "")
         tok2 = str(meeting.get("diarization_token") or "")
         if tok2 and done and str(done.get("diarization_token") or "") not in ("", tok2):
-            log_metrics(config, "stale_task_ignored", meeting_id=int(meeting["id"]), task="diarize", token=tok2[:8])
+            pass
         elif done and status == "done" and nd == 1:
             db.kv_set(config, "worker_last_error", errtxt[:500])
             log_metrics(config, "meeting_requeued_cpu_fallback", meeting_id=int(meeting["id"]), task="diarize", file=name, seconds=dt, error=errtxt[:500])
@@ -461,10 +519,34 @@ def process_queue(
             if cur and int(cur.get("needs_diarization") or 0) == 2 and (not tok or str(cur.get("diarization_token") or "") in ("", tok)):
                 if not _maybe_requeue_cpu_fallback(config, meeting, "diarize", str(cur.get("error") or "диаризация зависла"), "hang"):
                     with db.connect(config) as conn:
-                        conn.execute("UPDATE meetings SET needs_diarization=0, diarization_token='', error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2 AND (diarization_token=? OR diarization_token='')",
+                        conn.execute("UPDATE meetings SET needs_diarization=0, diarization_token='', "
+                                     "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                                     "error=COALESCE(NULLIF(error,''), ?), updated_at=? WHERE id=? AND needs_diarization=2 AND (diarization_token=? OR diarization_token='')",
                                      ("Диаризация не завершилась корректно", db.now_iso(), int(meeting["id"]), tok))
         except Exception:
             pass
+        if heartbeat is not None:
+            heartbeat.state["meeting_id"] = None
+        processed += 1
+    # Backfill: низкий приоритет, ограниченный бюджет за проход (не голодать основную очередь).
+    max_backfill = 3
+    for _ in range(max_backfill):
+        if stop_event and stop_event.is_set():
+            break
+        config = load_config()
+        job = db.claim_next_glossary_backfill_job(config)
+        if job is None:
+            break
+        if heartbeat is not None:
+            heartbeat.state["text"] = f"Справочник: встреча #{job.get('meeting_id')}"
+            heartbeat.state["meeting_id"] = int(job.get("meeting_id") or 0) or None
+        logger.info("Backfill справочника job #%s meeting #%s (attempt %s)", job.get("id"), job.get("meeting_id"), job.get("attempts"))
+        log_metrics(config, "glossary_backfill_job_claimed", job_id=int(job["id"]), meeting_id=int(job.get("meeting_id") or 0), attempt=int(job.get("attempts") or 0))
+        t0 = time.monotonic()
+        res = process_glossary_backfill_job(config, job)
+        dt = round(time.monotonic() - t0, 2)
+        _set_progress(config, heartbeat, f"Справочник: встреча #{job.get('meeting_id')}", 100, int(job.get("meeting_id") or 0) or None)
+        log_metrics(config, "glossary_backfill_job_duration", job_id=int(job["id"]), meeting_id=int(job.get("meeting_id") or 0), seconds=dt, status=str(res.get("status") or ""))
         if heartbeat is not None:
             heartbeat.state["meeting_id"] = None
         processed += 1
@@ -492,6 +574,7 @@ def run_once() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        reconcile_artifacts(config)
         apply_diarization_safety(config, source="run_once")
         scanner = FolderScanner()
         found = scanner.scan(config)
@@ -559,6 +642,9 @@ def run_forever() -> int:
         recovered = db.recover_processing(config)
         if recovered:
             logger.warning("Возвращено в очередь прерванных задач: %s", recovered)
+        reconcile = guarded("reconcile", lambda: reconcile_artifacts(config))
+        if reconcile:
+            log_metrics(config, "reconcile_done", **{k: reconcile[k] for k in ("checked","missing_markdown","stale_processing_tokens","stale_resummary_tokens","stale_diarization_tokens") if k in reconcile})
         apply_diarization_safety(config, source="worker_start")
         log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl(), cuda_blocked=bool(db.kv_get(config, "diarization_cuda_blocked")))
         while not stop_event.is_set():
@@ -587,6 +673,57 @@ def run_forever() -> int:
         guarded("PID-файл", lambda: remove_pid(pid_path))
         guarded("блокировка", lock.close)
     return 0
+
+
+def process_glossary_backfill_job(config: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+    """Обработать одно задание backfill справочника (очередь воркера)."""
+    job_id = int(job["id"])
+    meeting_id = int(job["meeting_id"])
+    stats: dict[str, Any] = {}
+    try:
+        stats = json.loads(job.get("stats_json") or "{}")
+    except Exception:
+        stats = {}
+    rebuild_summary = bool(stats.get("rebuild_summary"))
+    result: dict[str, Any] = {
+        "job_id": job_id,
+        "meeting_id": meeting_id,
+        "applied": False,
+        "replacements": 0,
+        "segments_changed": 0,
+        "reason": "",
+    }
+    try:
+        app_res = apply_glossary_to_meeting(config, meeting_id, rebuild_summary=rebuild_summary, dry_run=False)
+    except Exception as exc:
+        result["reason"] = f"ошибка при применении: {exc}"
+        db.finish_glossary_backfill_job(config, job_id, status="error", stats={**stats, **result}, error=result["reason"])
+        log_metrics(config, "glossary_backfill_job_error", job_id=job_id, meeting_id=meeting_id, error=result["reason"][:500])
+        return result
+
+    result.update({k: app_res.get(k) for k in ("applied", "replacements", "segments_changed", "reason", "changed") if k in app_res})
+    reason = str(result.get("reason") or "")
+    attempts = int(job.get("attempts") or 0)
+    max_attempts = 5
+    transient = reason.startswith("эмбеддинги недоступны") or reason.startswith("встреча изменилась") or reason.startswith("ошибка")
+    if app_res.get("applied"):
+        status = "done"
+        db.finish_glossary_backfill_job(config, job_id, status="done", stats={**stats, **result}, error="")
+    elif transient and attempts < max_attempts:
+        status = "queued"
+        db.requeue_glossary_backfill_job(config, job_id, error=reason, stats={**stats, **result, "requeued": True})
+    elif transient:
+        status = "error"
+        db.finish_glossary_backfill_job(config, job_id, status="error", stats={**stats, **result}, error=reason)
+    else:
+        # no-op / не применимо (нет терминов, выключено, не done, нет сегментов, уже соответствует)
+        status = "skipped"
+        db.finish_glossary_backfill_job(config, job_id, status="skipped", stats={**stats, **result}, error="")
+    result["status"] = status
+    log_metrics(config, "glossary_backfill_job_finished",
+                job_id=job_id, meeting_id=meeting_id, status=status, attempt=attempts, applied=bool(result.get("applied")), replacements=int(result.get("replacements") or 0))
+    logger.info("Backfill job #%s meeting #%s: %s (%s) attempt=%s", job_id, meeting_id, status, reason, attempts)
+    return result
 
 
 def main() -> int:

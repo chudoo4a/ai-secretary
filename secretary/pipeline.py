@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from . import db, llm
+from . import db, glossary, llm
 from .monitoring import log_metrics
 from .utils import (
     atomic_write_text,
@@ -70,6 +70,32 @@ def decode_audio(source: Path) -> Any:
     return decode(str(source), sampling_rate=16000)
 
 
+def load_glossary_rules(config: dict[str, Any], meeting: dict[str, Any] | None = None) -> list[Any]:
+    """Правила справочника для встречи; пустой список, если выключен/ошибка."""
+    if not bool(config.get("glossary_enabled", True)):
+        return []
+    project = str((meeting or {}).get("project") or "") or None
+    try:
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника; работаю без справочника")
+        return []
+    return glossary.build_rules(terms)
+
+
+def load_glossary_prompt_block(config: dict[str, Any], meeting: dict[str, Any] | None = None) -> str:
+    """Блок словаря для промпта LLM; пустая строка, если выключен/ошибка."""
+    if not bool(config.get("glossary_enabled", True)) or not bool(config.get("glossary_apply_in_prompt", True)):
+        return ""
+    project = str((meeting or {}).get("project") or "") or None
+    try:
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника для промпта")
+        return ""
+    return glossary.glossary_prompt_block(terms)
+
+
 def _write_wav(audio: Any, path: Path) -> None:
     import numpy as np
 
@@ -85,12 +111,35 @@ def _write_wav(audio: Any, path: Path) -> None:
 def _load_whisper_model(config: dict[str, Any], device: str, compute_type: str) -> Any:
     from faster_whisper import WhisperModel
 
-    return WhisperModel(
-        config["whisper_model"],
-        device=device,
-        compute_type=compute_type,
-        download_root=str(Path(config["models_dir"]).expanduser()),
-    )
+    ct = str(compute_type or "auto")
+    # int8_float16/float16 на CPU требуют AVX512; ctranslate2 падает с ValueError,
+    # если конфиг собран под CUDA, а устройство уже вынужденно cpu.
+    if device == "cpu" and ct in {"int8_float16", "float16"}:
+        ct = "int8"
+    if device == "cpu":
+        candidates = [ct] + [c for c in ("int8", "float32") if c != ct]
+    else:
+        candidates = [ct] + [c for c in ("float16", "float32") if c != ct]
+    download_root = str(Path(config["models_dir"]).expanduser())
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            return WhisperModel(
+                config["whisper_model"],
+                device=device,
+                compute_type=candidate,
+                download_root=download_root,
+            )
+        except ValueError as exc:
+            msg = str(exc).lower()
+            if "compute type" not in msg and "do not support" not in msg:
+                raise
+            last_error = exc
+            logger.warning(
+                "Whisper: compute type %s не поддерживается на %s (%s); пробую запасной вариант",
+                candidate, device, exc,
+            )
+    raise last_error if last_error is not None else RuntimeError("не удалось подобрать compute type")
 
 
 def _transcribe_with_model(
@@ -254,31 +303,32 @@ def resolve_diarization_device(config: dict[str, Any], *, allow_wsl_cuda: bool =
     return "cpu"
 
 
-def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
+def load_diarization_pipeline(config: dict[str, Any], device: str | None = None) -> Any:
+    """Загружает pyannote pipeline один раз (для переиспользования по окнам)."""
+    import time as _t
     from pyannote.audio import Pipeline
     import torch
 
     token = config.get("hf_token") or ""
     if not token:
         raise RuntimeError("для диаризации нужен HF-токен в настройках")
-    diar_device = resolve_diarization_device(config)
+    diar_device = device or resolve_diarization_device(config)
     log_metrics(config, "diarize_device_resolved", diarization_device=diar_device, requested=config.get("diarization_device", "auto"), wsl=is_wsl(), include_torch=True)
     previous = os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
     os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+    t0 = _t.monotonic()
+    logger.info("diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=%s", diar_device)
     try:
         try:
-            pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", token=token
-            )
+            pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1", token=token)
         except TypeError:
-            pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", use_auth_token=token
-            )
+            pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1", use_auth_token=token)
     finally:
         if previous is None:
             os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
         else:
             os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = previous
+    logger.info("diarize: pipeline загружен за %.1fs", _t.monotonic() - t0)
     if diar_device == "cuda" and torch.cuda.is_available():
         mem_frac = float(config.get("diarization_cuda_memory_fraction", 0.6) or 0.6)
         mem_frac = min(max(mem_frac, 0.2), 0.95)
@@ -294,34 +344,60 @@ def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]
             pass
         logger.warning("Diarization использует CUDA (mem_fraction=%s, риск hard hang в WSL/driver).", mem_frac)
         log_metrics(config, "diarize_cuda_enabled", mem_fraction=mem_frac, wsl=is_wsl(), include_torch=True)
+        logger.info("diarize: перенос pipeline на CUDA...")
         pipeline.to(torch.device("cuda"))
+        logger.info("diarize: pipeline на CUDA")
     else:
         try:
             pipeline.to(torch.device("cpu"))
         except Exception:
             pass
+        logger.info("diarize: pipeline на CPU")
+    return pipeline
+
+
+def run_diarization_pipeline(config: dict[str, Any], pipeline: Any, audio: Any, *, device: str | None = None) -> list[tuple[float, float, str]]:
+    """Инференс диаризации на уже загруженном pipeline."""
+    import time as _t
     handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     wav_path = Path(handle.name)
     handle.close()
     try:
         _write_wav(audio, wav_path)
+        audio_sec = float(len(audio)) / 16000.0 if hasattr(audio, '__len__') else -1
+        logger.info("diarize: старт inference (%.1fs аудио, device=%s)", audio_sec, device or "?")
+        log_metrics(config, "diarize_inference_start", device=device or "?", audio_sec=round(audio_sec, 2), include_torch=True)
+        t_inf = _t.monotonic()
         output = pipeline(str(wav_path))
+        logger.info("diarize: inference завершён за %.1fs", _t.monotonic() - t_inf)
+        log_metrics(config, "diarize_inference_done", device=device or "?", seconds=round(_t.monotonic() - t_inf, 2), include_torch=True)
         annotation = getattr(output, "speaker_diarization", output)
         turns = [
             (float(turn.start), float(turn.end), str(label))
             for turn, _, label in annotation.itertracks(yield_label=True)
         ]
+        logger.info("diarize: извлечено реплик=%s", len(turns))
     finally:
         try:
             wav_path.unlink(missing_ok=True)
         except OSError:
             pass
-        del pipeline
-        gc.collect()
-        _clear_torch_cuda_cache()
     if not turns:
         raise RuntimeError("диаризация не нашла реплик")
     return turns
+
+
+def diarize(config: dict[str, Any], audio: Any) -> list[tuple[float, float, str]]:
+    """Совместимый wrapper: загрузка pipeline + один инференс."""
+    device = resolve_diarization_device(config)
+    pipeline = load_diarization_pipeline(config, device=device)
+    try:
+        return run_diarization_pipeline(config, pipeline, audio, device=device)
+    finally:
+        del pipeline
+        gc.collect()
+        _clear_torch_cuda_cache()
+        logger.info("diarize: cleanup done")
 
 
 def _reconcile_chunked_turns(config: dict[str, Any], audio: Any, turns_by_window: list[tuple[float, list[tuple[float, float, str]]]]) -> list[tuple[float, float, str]]:
@@ -697,18 +773,27 @@ def auto_register_unknown_speakers(
     return created
 
 
-def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
+def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int:
+    """Считает эмбеддинги для чанков, возвращает число успешно посчитанных.
+
+    Без embedding_model возвращает len(chunks) (ничего считать не нужно).
+    При первом сбое останавливается — частично посчитанные вектора не опасны,
+    так как вызывающий код решает, сохранять ли такой набор.
+    """
     if not config.get("embedding_model"):
-        return
+        return len(chunks)
+    done = 0
     for index, chunk in enumerate(chunks):
         try:
             vector = llm.ollama_embed(config, chunk["text"])
             chunk["embedding"] = json.dumps(vector)
+            done += 1
         except Exception as exc:
             logger.warning("Эмбеддинги недоступны, индексация без векторов: %s", exc)
             break
         if (index + 1) % 20 == 0:
             logger.info("Посчитано эмбеддингов: %s", index + 1)
+    return done
 
 
 def merge_participants_with_speakers(
@@ -762,6 +847,14 @@ def summarize_segments(
     mapping = speaker_names or {}
     if mapping:
         meta_lines.append("- Распознанные спикеры: " + ", ".join(f"{k}={v}" for k, v in list(mapping.items())[:30]))
+    # Подсказка канонических терминов: и MAP, и FINAL получают её через meta_block.
+    try:
+        glossary_block = load_glossary_prompt_block(config, meeting_meta)
+    except Exception:
+        logger.exception("Не удалось построить блок справочника для конспекта")
+        glossary_block = ""
+    if glossary_block:
+        meta_lines.append(glossary_block)
     meta_block = "\n".join(meta_lines)
     context_chars = int(config.get("llm_num_ctx", 16384)) * 2
     base_overhead = len(MAP_PROMPT) + len(meta_block) + 2200
@@ -1084,6 +1177,28 @@ def process_meeting(
             raise RuntimeError("речь не распознана")
         segments.sort(key=lambda s: (float(s.get("start", 0.0)), float(s.get("end", 0.0))))
 
+        # Пост-коррекция ASR по справочнику: правим текст сегментов до диаризации,
+        # построения транскрипта/чанков, индексации и конспекта — чтобы все
+        # последующие этапы видели каноническое написание терминов.
+        try:
+            g_rules = load_glossary_rules(config, meeting)
+            if g_rules:
+                segments, g_stats = glossary.apply_glossary_to_segments(segments, g_rules)
+                if g_stats.get("replacements"):
+                    logger.info(
+                        "Справочник: %s замен в %s сегментах встречи #%s",
+                        g_stats["replacements"], g_stats["segments_changed"], meeting_id,
+                    )
+                    log_metrics(
+                        config, "glossary_applied", meeting_id=meeting_id,
+                        replacements=int(g_stats.get("replacements") or 0),
+                        segments_changed=int(g_stats.get("segments_changed") or 0),
+                        rules=len(g_rules),
+                        hits=len(g_stats.get("hits") or []),
+                    )
+        except Exception:
+            logger.exception("Не удалось применить справочник к расшифровке #%s", meeting_id)
+
         diarization_enabled = bool(config.get("diarization_enabled"))
         max_diar_sec = int(config.get("diarization_max_seconds", 1800) or 1800)
         diarization_deferred = False
@@ -1230,65 +1345,103 @@ def process_meeting(
             logger.warning("replace_meeting_artifacts отклонён stale token для #%s", meeting_id)
             return
         segments = db.get_segments(config, meeting_id)
-        summary_error = None
-        try:
-            report("Формирование конспекта", 85)
-            logger.info("Формирую конспект моделью %s", config["llm_model"])
-            curm = db.get_meeting(config, meeting_id) or meeting
-            try:
-                speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
-            except Exception:
-                speaker_names_map = {}
-            summary = summarize_segments(config, segments, speaker_names_map, curm)
-            participants = merge_participants_with_speakers(
-                summary.get("participants", []),
-                curm,
-                segments,
-            )
-            summary["participants"] = participants
+        if diarization_deferred:
+            report("Сохранение результата", 95)
+            pending_note = "Конспект будет сформирован после диаризации и расстановки спикеров."
+            warnings.append(pending_note)
+            existing = db.get_meeting(config, meeting_id) or {}
+            decisions = json.loads(existing.get("decisions") or "[]")
+            tasks = json.loads(existing.get("tasks") or "[]")
+            participants = json.loads(existing.get("participants") or "[]")
             db.save_summary(
                 config,
                 meeting_id,
-                summary["markdown"],
-                summary["decisions"],
-                summary["tasks"],
+                pending_note,
+                decisions,
+                tasks,
                 participants,
+                error="; ".join(warnings) if warnings else pending_note,
                 task_token=str(meeting.get("processing_token") or "") or None,
                 task="process",
             )
-        except Exception as exc:
-            logger.exception("Не удалось сформировать конспект")
-            summary_error = f"Конспект не сформирован: {exc}"
-            warnings.append(summary_error)
-            existing = db.get_meeting(config, meeting_id)
-            if existing is not None:
-                decisions = json.loads(existing.get("decisions") or "[]")
-                tasks = json.loads(existing.get("tasks") or "[]")
-                participants = json.loads(existing.get("participants") or "[]")
+            markdown_path = write_markdown(
+                config,
+                meeting_id,
+                status_override="done",
+                task_token=str(meeting.get("processing_token") or "") or None,
+                task="process",
+            )
+            db.finish_meeting(
+                config,
+                meeting_id,
+                markdown_path,
+                "; ".join(warnings) if warnings else None,
+                task_token=str(meeting.get("processing_token") or "") or None,
+            )
+            queued = db.set_needs_diarization(config, meeting_id)
+            if queued:
+                logger.info("Встреча #%s поставлена в очередь диаризации (конспект отложен)", meeting_id)
+            else:
+                logger.warning(
+                    "Встреча #%s не поставлена в очередь диаризации после отложенного конспекта "
+                    "(статус/флаги изменились параллельно)", meeting_id,
+                )
+        else:
+            summary_error = None
+            try:
+                report("Формирование конспекта", 85)
+                logger.info("Формирую конспект моделью %s", config["llm_model"])
+                curm = db.get_meeting(config, meeting_id) or meeting
+                try:
+                    speaker_names_map = json.loads(curm.get("speaker_names") or "{}")
+                except Exception:
+                    speaker_names_map = {}
+                summary = summarize_segments(config, segments, speaker_names_map, curm)
+                participants = merge_participants_with_speakers(
+                    summary.get("participants", []),
+                    curm,
+                    segments,
+                )
+                summary["participants"] = participants
                 db.save_summary(
                     config,
                     meeting_id,
-                    existing.get("summary") or "",
-                    decisions,
-                    tasks,
+                    summary["markdown"],
+                    summary["decisions"],
+                    summary["tasks"],
                     participants,
-                    error=summary_error,
                     task_token=str(meeting.get("processing_token") or "") or None,
                     task="process",
                 )
-        report("Сохранение результата", 95)
-        markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("processing_token") or "") or None, task="process")
-        db.finish_meeting(
-            config,
-            meeting_id,
-            markdown_path,
-            "; ".join(warnings) if warnings else None,
-            task_token=str(meeting.get("processing_token") or "") or None,
-        )
-        if diarization_deferred:
-            queued = db.set_needs_diarization(config, meeting_id)
-            if queued:
-                logger.info("Встреча #%s поставлена в очередь диаризации", meeting_id)
+            except Exception as exc:
+                logger.exception("Не удалось сформировать конспект")
+                summary_error = f"Конспект не сформирован: {exc}"
+                warnings.append(summary_error)
+                existing = db.get_meeting(config, meeting_id)
+                if existing is not None:
+                    decisions = json.loads(existing.get("decisions") or "[]")
+                    tasks = json.loads(existing.get("tasks") or "[]")
+                    participants = json.loads(existing.get("participants") or "[]")
+                    db.save_summary(
+                        config,
+                        meeting_id,
+                        existing.get("summary") or "",
+                        decisions,
+                        tasks,
+                        participants,
+                        error=summary_error,
+                        task_token=str(meeting.get("processing_token") or "") or None,
+                        task="process",
+                    )
+            report("Сохранение результата", 95)
+            markdown_path = write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("processing_token") or "") or None, task="process")
+            db.finish_meeting(
+                config,
+                meeting_id,
+                markdown_path,
+                "; ".join(warnings) if warnings else None,
+                task_token=str(meeting.get("processing_token") or "") or None,
+            )
         report("Готово", 100)
         logger.info("Готово: %s (устройство %s)", source.name, used_device)
     except Exception as exc:
@@ -1298,6 +1451,71 @@ def process_meeting(
         except Exception:
             pass
         raise
+
+
+def _diarize_windows_worker(config: dict[str, Any], windows: list[tuple[int, float, Any]], device: str, out_q: Any) -> None:
+    """Subprocess worker: loads pipeline once, processes windows sequentially."""
+    import time
+    try:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    except Exception:
+        pass
+    try:
+        pipeline = load_diarization_pipeline(config, device=device)
+        try:
+            for idx, _offset, chunk_audio in windows:
+                t0 = time.monotonic()
+                turns = run_diarization_pipeline(config, pipeline, chunk_audio, device=device)
+                out_q.put({"ok": True, "idx": idx, "turns": [(float(a), float(b), str(c)) for a, b, c in turns], "seconds": round(time.monotonic() - t0, 2)})
+        finally:
+            del pipeline
+            gc.collect()
+            _clear_torch_cuda_cache()
+    except Exception as exc:
+        try:
+            out_q.put({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        except Exception:
+            pass
+
+
+def _run_diarization_windows(config: dict[str, Any], windows: list[tuple[int, float, Any]], device: str, *, window_timeout: int) -> dict[int, list[tuple[float, float, str]]]:
+    """Run windows with per-window timeout (subprocess). Returns {idx: turns}."""
+    import multiprocessing as _mp
+    ctx = _mp.get_context("spawn")
+    out_q: Any = ctx.Queue()
+    # strip audio from metadata for logging; pass as (idx, offset, audio)
+    proc = ctx.Process(target=_diarize_windows_worker, args=(config, windows, device, out_q), daemon=True)
+    proc.start()
+    results: dict[int, list[tuple[float, float, str]]] = {}
+    pending = {idx for idx, _, _ in windows}
+    try:
+        for idx, offset, _chunk in windows:
+            if idx not in pending:
+                continue
+            try:
+                msg = out_q.get(timeout=window_timeout)
+            except Exception:
+                raise TimeoutError(f"diarization window {idx+1} timeout after {window_timeout}s (device={device})")
+            if not isinstance(msg, dict):
+                raise RuntimeError(f"unexpected worker message: {msg!r}")
+            if not msg.get("ok"):
+                raise RuntimeError(str(msg.get("error") or "diarization worker failed"))
+            got_idx = int(msg["idx"])
+            results[got_idx] = [(float(a), float(b), str(c)) for a, b, c in msg.get("turns") or []]
+            pending.discard(got_idx)
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+        proc.join(timeout=10)
+        if proc.is_alive():
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            proc.join(timeout=5)
+    if pending:
+        raise RuntimeError(f"diarization worker ended without results for windows: {sorted(pending)}")
+    return results
 
 
 def diarize_meeting(
@@ -1340,23 +1558,117 @@ def diarize_meeting(
         if duration > window:
             # chunked diarization: process windows to reduce hang/OOM risk
             sr = 16000
-            turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
             chunks_n = max(1, int(math.ceil(len(audio) / (sr * window))))
+            window_timeout = int(config.get("diarization_window_timeout_seconds", max(300, window * 6)) or max(300, window * 6))
+            window_timeout = max(120, min(window_timeout, 3600))
+            logger.info("diarize_meeting #%s: chunked diarization chunks=%s window=%ss device=%s duration=%.1fs timeout=%ss", meeting_id, chunks_n, window, diar_device, duration, window_timeout)
+            windows: list[tuple[int, float, Any]] = []
             for idx in range(chunks_n):
                 s0 = idx * sr * window
                 e0 = min(len(audio), (idx + 1) * sr * window)
-                offset = s0 / sr
-                report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
-                log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device=diar_device, include_torch=True)
-                chunk_audio = audio[s0:e0]
+                windows.append((idx, s0 / sr, audio[s0:e0]))
+
+            results: dict[int, list[tuple[float, float, str]]] = {}
+            # CUDA path: isolated subprocess (killable) with pipeline reuse inside worker.
+            if diar_device == "cuda":
+                import multiprocessing as _mp
+                ctx = _mp.get_context("spawn")
+                out_q: Any = ctx.Queue()
+                proc = ctx.Process(target=_diarize_windows_worker, args=(config, windows, "cuda", out_q), daemon=True)
+                logger.info("diarize_meeting #%s: starting CUDA worker pid will be assigned, windows=%s", meeting_id, chunks_n)
+                proc.start()
+                logger.info("diarize_meeting #%s: CUDA worker started pid=%s", meeting_id, proc.pid)
                 try:
-                    turns = diarize(config, chunk_audio)
+                    for idx, offset, _chunk in windows:
+                        report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                        log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device="cuda", include_torch=True)
+                        try:
+                            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "worker_pid": proc.pid, "device": "cuda", "window": idx+1, "windows": chunks_n}))
+                        except Exception:
+                            pass
+                        logger.info("diarize_meeting #%s: window %s/%s start (%.1fs..%.1fs)", meeting_id, idx+1, chunks_n, offset, min(offset + window, duration))
+                        try:
+                            msg = out_q.get(timeout=window_timeout)
+                        except Exception as exc:
+                            logger.error("diarize_meeting #%s: CUDA window %s/%s timeout/hang after %ss: %s", meeting_id, idx+1, chunks_n, window_timeout, exc)
+                            log_metrics(config, "diarize_window_timeout", meeting_id=meeting_id, window=idx+1, windows=chunks_n, timeout_sec=window_timeout, device="cuda")
+                            # kill hung worker
+                            try:
+                                if proc.is_alive():
+                                    proc.terminate()
+                                    proc.join(timeout=10)
+                                if proc.is_alive():
+                                    proc.kill()
+                                    proc.join(timeout=5)
+                            except Exception:
+                                pass
+                            # fallback remaining windows to CPU
+                            remaining = [(i, off, ch) for i, off, ch in windows if i not in results and i != idx]
+                            # include current timed-out idx
+                            if idx not in results:
+                                remaining = [(i, off, ch) for i, off, ch in windows if i >= idx and i not in results]
+                            logger.warning("diarize_meeting #%s: fallback to CPU for %s windows after CUDA hang", meeting_id, len(remaining))
+                            log_metrics(config, "diarize_cpu_fallback", meeting_id=meeting_id, from_window=idx+1, remaining=len(remaining))
+                            cpu_pipeline = load_diarization_pipeline(config, device="cpu")
+                            try:
+                                for j, off2, ch2 in remaining:
+                                    report(f"Разделение спикеров (CPU fallback): окно {j+1}/{chunks_n}", 20 + int(50 * j / max(chunks_n, 1)))
+                                    log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=j+1, windows=chunks_n, window_seconds=window, device="cpu", include_torch=True)
+                                    try:
+                                        db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "device": "cpu_fallback", "window": j+1, "windows": chunks_n}))
+                                    except Exception:
+                                        pass
+                                    logger.info("diarize_meeting #%s: CPU fallback window %s/%s start", meeting_id, j+1, chunks_n)
+                                    turns = run_diarization_pipeline(config, cpu_pipeline, ch2, device="cpu")
+                                    results[j] = [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]
+                                    logger.info("diarize_meeting #%s: CPU fallback window %s/%s done turns=%s", meeting_id, j+1, chunks_n, len(turns))
+                                    log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=j+1, windows=chunks_n, turns=len(turns), device="cpu")
+                            finally:
+                                del cpu_pipeline
+                                gc.collect()
+                            break
+                        if not isinstance(msg, dict) or not msg.get("ok"):
+                            err = (msg or {}).get("error") if isinstance(msg, dict) else f"unexpected worker message: {msg!r}"
+                            raise RuntimeError(str(err or "diarization worker failed"))
+                        got_idx = int(msg["idx"])
+                        turns = [(float(a), float(b), str(c)) for a, b, c in msg.get("turns") or []]
+                        results[got_idx] = turns
+                        logger.info("diarize_meeting #%s: window %s/%s done turns=%s seconds=%s", meeting_id, got_idx+1, chunks_n, len(turns), msg.get("seconds"))
+                        log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=got_idx+1, windows=chunks_n, turns=len(turns), device="cuda", seconds=msg.get("seconds"), include_torch=True)
                 finally:
-                    del chunk_audio
+                    if proc.is_alive():
+                        proc.terminate()
+                        proc.join(timeout=10)
+                    if proc.is_alive():
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        proc.join(timeout=5)
+            else:
+                # CPU path: in-process, reuse pipeline
+                cpu_pipeline = load_diarization_pipeline(config, device="cpu")
+                try:
+                    for idx, offset, chunk_audio in windows:
+                        report(f"Разделение спикеров: окно {idx+1}/{chunks_n}", 20 + int(50 * idx / max(chunks_n, 1)))
+                        log_metrics(config, "diarize_window_start", meeting_id=meeting_id, window=idx+1, windows=chunks_n, window_seconds=window, device="cpu")
+                        try:
+                            db.kv_set(config, inflight_key, json.dumps({"meeting_id": meeting_id, "ts": db.now_iso(), "pid": os.getpid(), "device": "cpu", "window": idx+1, "windows": chunks_n}))
+                        except Exception:
+                            pass
+                        logger.info("diarize_meeting #%s: window %s/%s start (%.1fs..%.1fs)", meeting_id, idx+1, chunks_n, offset, min(offset + window, duration))
+                        turns = run_diarization_pipeline(config, cpu_pipeline, chunk_audio, device="cpu")
+                        results[idx] = [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]
+                        logger.info("diarize_meeting #%s: window %s/%s done turns=%s", meeting_id, idx+1, chunks_n, len(turns))
+                        log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=idx+1, windows=chunks_n, turns=len(turns), device="cpu")
+                finally:
+                    del cpu_pipeline
                     gc.collect()
                     _clear_torch_cuda_cache()
-                turns_by_window.append((offset, [(float(stt), float(endd), lbl) for stt, endd, lbl in turns]))
-                log_metrics(config, "diarize_window_done", meeting_id=meeting_id, window=idx+1, windows=chunks_n, turns=len(turns), device=diar_device, include_torch=True)
+
+            turns_by_window: list[tuple[float, list[tuple[float, float, str]]]] = []
+            for idx, offset, _chunk in windows:
+                turns_by_window.append((offset, results.get(idx, [])))
             report("Склейка спикеров между окнами", 72)
             turns_all = _reconcile_chunked_turns(config, audio, turns_by_window)
         else:
@@ -1408,6 +1720,7 @@ def diarize_meeting(
             transcript,
             speaker_names=speaker_names,
             needs_diarization=0,
+            needs_resummary=1,
             error=keep_err,
             clear_error=keep_err is None,
             task_token=str(meeting.get("diarization_token") or "") or None,
@@ -1430,13 +1743,7 @@ def diarize_meeting(
         except Exception:
             logger.exception("Не удалось обновить участников после диаризации #%s", meeting_id)
         write_markdown(config, meeting_id, status_override="done", task_token=str(meeting.get("diarization_token") or "") or None, task="diarize")
-        # Refresh summary so it reflects speaker labels.
-        try:
-            cur = db.get_meeting(config, meeting_id) or {}
-            if int(cur.get("needs_resummary") or 0) == 0:
-                db.set_needs_resummary(config, meeting_id)
-        except Exception:
-            logger.exception("Не удалось запланировать пересборку конспекта после диаризации #%s", meeting_id)
+        # needs_resummary=1 ставится атомарно в replace_meeting_artifacts выше.
         log_metrics(config, "diarize_done", meeting_id=meeting_id, seconds=round(_time.monotonic()-t0,2), include_torch=True)
         report("Готово", 100)
     except Exception as exc:
@@ -1480,6 +1787,20 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             segments,
         )
         summary["participants"] = participants
+        # claim_resummary гасит error в БД; до-клеймовое значение сохраняется в claim-результате
+        # (meeting) — диаризационные ошибки не должны теряться при успешном пересборе.
+        prior_err = str(meeting.get("error") or "")
+        keep_err = None
+        if "Диаризация" in prior_err or "CUDA diarization" in prior_err:
+            keep_err = (
+                prior_err.replace(
+                    "Конспект будет сформирован после диаризации и расстановки спикеров.", ""
+                )
+                .strip()
+                .strip(";")
+                .strip()
+                or None
+            )
         db.save_summary(
             config,
             meeting_id,
@@ -1487,6 +1808,7 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
             summary["decisions"],
             summary["tasks"],
             participants,
+            error=keep_err,
             task_token=str(meeting.get("resummary_token") or "") or None,
             task="resummary",
         )
@@ -1503,6 +1825,10 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                 decisions = json.loads(current.get("decisions") or "[]")
                 tasks = json.loads(current.get("tasks") or "[]")
                 participants = json.loads(current.get("participants") or "[]")
+                prior_err = str(meeting.get("error") or "")
+                err = f"Конспект не пересобран: {exc}"
+                if "Диаризация" in prior_err or "CUDA diarization" in prior_err:
+                    err = f"{err}; {prior_err}"
                 db.save_summary(
                     config,
                     meeting_id,
@@ -1510,7 +1836,7 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                     decisions,
                     tasks,
                     participants,
-                    error=f"Конспект не пересобран: {exc}",
+                    error=err,
                     task_token=str(meeting.get("resummary_token") or "") or None,
                     task="resummary",
                 )
@@ -1524,3 +1850,172 @@ def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None
                 db.finish_resummary(config, meeting_id, task_token=str(meeting.get("resummary_token") or "") or None)
         except Exception:
             logger.exception("Не удалось снять флаг пересборки #%s", meeting_id)
+
+
+def apply_glossary_to_meeting(
+    config: dict[str, Any],
+    meeting_id: int,
+    *,
+    rebuild_summary: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Ретро-применение справочника к уже обработанной встрече (Stage 4).
+
+    Правила применяются к исходному ASR-тексту (segments.text_raw, если есть) —
+    поэтому повторный запуск с новыми правилами идемпотентен, а прошлые замены
+    не «наслаиваются». Переписывает текст сегментов, пересобирает
+    транскрипт/чанки/эмбеддинги/markdown. Доступно только для встреч в статусе
+    done без активных задач; при rebuild_summary ставит needs_resummary, конспект
+    LLM не запускается здесь. dry_run=True — только расчёт и примеры замен,
+    без записи в БД.
+    """
+    result: dict[str, Any] = {
+        "meeting_id": int(meeting_id),
+        "applied": False,
+        "dry_run": bool(dry_run),
+        "changed": False,
+        "replacements": 0,
+        "segments_changed": 0,
+        "examples": [],
+        "reason": "",
+    }
+    meeting = db.get_meeting(config, meeting_id)
+    if meeting is None:
+        result["reason"] = "встреча не найдена"
+        return result
+    status = str(meeting.get("status") or "")
+    if status != "done":
+        result["reason"] = f"статус {status!r} — доступно только для done"
+        return result
+    if int(meeting.get("needs_diarization") or 0) != 0 or int(meeting.get("needs_resummary") or 0) != 0:
+        result["reason"] = "есть незавершённая диаризация/пересборка конспекта"
+        return result
+    if not bool(config.get("glossary_enabled", True)):
+        result["reason"] = "справочник выключен в настройках"
+        return result
+
+    rules = load_glossary_rules(config, meeting)
+    result["rules_hash"] = glossary.rules_hash(rules)
+    if not rules:
+        result["reason"] = "нет применимых терминов (общие + проект встречи)"
+        return result
+
+    segments = db.get_segments(config, meeting_id)
+    if not segments:
+        result["reason"] = "нет сохранённой расшифровки"
+        return result
+
+    # get_segments возвращает start_sec/end_sec — нормализуем к формату process_meeting.
+    # За основу берём сырой ASR-текст (text_raw), чтобы повторное применение не
+    # зависело от предыдущих замен.
+    norm_segments: list[dict[str, Any]] = []
+    current_texts: list[str] = []
+    for s in segments:
+        raw = str(s.get("text_raw") or s.get("text") or "")
+        current_texts.append(str(s.get("text") or ""))
+        norm_segments.append(
+            {
+                "start": float(s.get("start_sec", s.get("start", 0.0))),
+                "end": float(s.get("end_sec", s.get("end", 0.0))),
+                "speaker": s.get("speaker") or "",
+                "text": raw,
+                "text_raw": raw,
+            }
+        )
+
+    new_segments, stats = glossary.apply_glossary_to_segments(norm_segments, rules)
+    replacements = int(stats.get("replacements") or 0)
+    result["replacements"] = replacements
+    result["segments_changed"] = int(stats.get("segments_changed") or 0)
+    result["hits"] = stats.get("hits") or []
+
+    changed_idx = [
+        i for i, seg in enumerate(new_segments)
+        if str(seg.get("text") or "") != current_texts[i]
+    ]
+    if not changed_idx:
+        result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
+        return result
+    result["changed"] = True
+    result["examples"] = [
+        {
+            "index": i,
+            "before": current_texts[i],
+            "after": str(new_segments[i].get("text") or ""),
+        }
+        for i in changed_idx[:5]
+    ]
+    if dry_run:
+        result["reason"] = "предпросмотр: изменения не записаны"
+        return result
+
+    try:
+        speaker_names = json.loads(meeting.get("speaker_names") or "{}")
+    except Exception:
+        speaker_names = {}
+    transcript = build_transcript_text(new_segments, speaker_names)
+    chunks = build_chunks(new_segments, int(config.get("chunk_chars", 1400)))
+    if config.get("embedding_model"):
+        # Эмбеддинги считаются ДО записи: при сбое артефакты не трогаем, иначе
+        # векторный поиск по встрече молча обнуляется.
+        try:
+            computed = int(_add_embeddings(config, chunks))
+        except Exception:
+            computed = -1
+        if computed < len(chunks):
+            result["reason"] = (
+                f"эмбеддинги недоступны ({max(computed, 0)}/{len(chunks)}), артефакты не изменены"
+            )
+            return result
+
+    needs_resummary = 1 if rebuild_summary else None
+    ok = db.replace_meeting_artifacts(
+        config,
+        meeting_id,
+        new_segments,
+        chunks,
+        transcript,
+        needs_resummary=needs_resummary,
+        # Optimistic lock: если воркер успел изменить встречу между чтением и
+        # записью — не перетираем его работу.
+        expected_updated_at=str(meeting.get("updated_at") or ""),
+        glossary_applied_at=db.now_iso(),
+        glossary_rules_hash=str(result.get("rules_hash") or ""),
+    )
+    if not ok:
+        result["reason"] = "встреча изменилась во время обработки (конкурентный доступ)"
+        return result
+
+    try:
+        write_markdown(config, meeting_id, status_override="done")
+    except Exception:
+        logger.exception("Не удалось перегенерировать markdown #%s", meeting_id)
+        result["markdown_error"] = True
+
+    result["applied"] = True
+    result["needs_resummary"] = bool(rebuild_summary)
+    log_metrics(
+        config, "glossary_backfill", meeting_id=meeting_id,
+        replacements=replacements, segments_changed=result["segments_changed"],
+        rules=len(rules), rebuild_summary=bool(rebuild_summary),
+    )
+    logger.info(
+        "Справочник применён к встрече #%s: %s замен в %s сегментах%s",
+        meeting_id, replacements, result["segments_changed"],
+        ", конспект на пересборку" if rebuild_summary else "",
+    )
+    return result
+
+
+def trigger_glossary_backfill(config: dict[str, Any], meeting_id: int, *, rebuild_summary: bool = False) -> dict[str, Any]:
+    """Создать задание backfill справочника для воркера (Stage 4 async)."""
+    res = db.enqueue_glossary_backfill(config, [int(meeting_id)], rebuild_summary=rebuild_summary)
+    created = res.get("created_job_ids") or []
+    skipped = res.get("skipped") or []
+    return {
+        "meeting_id": int(meeting_id),
+        "job_id": created[0] if created else None,
+        "created_job_ids": created,
+        "skipped": skipped,
+        "reason": "задание создано" if created else ((skipped[0]["reason"]) if skipped else "не удалось создать задание"),
+    }

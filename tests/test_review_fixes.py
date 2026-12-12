@@ -84,7 +84,7 @@ class ReviewFixTests(unittest.TestCase):
             conn.execute("UPDATE meetings SET status='queued', processing_token='' WHERE id=?", (mid,))
         m2=db.claim_next_queued(self.cfg)
         self.assertNotEqual(m['processing_token'], m2['processing_token'])
-        ok=db.finish_meeting(self.cfg, mid, str(Path(self.cfg['reports_dir'])/'x.md'), None, task_token=m['processing_token'])
+        p=str(Path(self.cfg['library_dir'])/'x.md'); Path(p).write_text('x',encoding='utf-8'); ok=db.finish_meeting(self.cfg, mid, p, None, task_token=m['processing_token'])
         self.assertFalse(ok)
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur['status'], 'processing')
@@ -140,9 +140,6 @@ class ReviewFixTests(unittest.TestCase):
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(int(cur['needs_diarization']), 2)
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_stale_save_summary_does_not_overwrite(self):
         src=Path(self.cfg["watch_dir"])/"s.wav"; src.write_bytes(b"RIFF")
         st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fps',st.st_size,st.st_mtime,'s','2026-01-01')
@@ -154,6 +151,25 @@ if __name__ == "__main__":
         cur=db.get_meeting(self.cfg, mid)
         self.assertNotEqual(cur.get('summary') or '', 'old')
 
+    def test_stale_resummary_save_summary_does_not_overwrite(self):
+        mid = self._make_done('rs.wav')
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1 WHERE id=?", (mid,))
+        r = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(r)
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET needs_resummary=1, resummary_token='' WHERE id=?", (mid,))
+        r2 = db.claim_resummary(self.cfg)
+        self.assertIsNotNone(r2)
+        self.assertNotEqual(r['resummary_token'], r2['resummary_token'])
+        ok = db.save_summary(
+            self.cfg, mid, "stale-resumary", [], [], [],
+            task_token=r['resummary_token'], task='resummary',
+        )
+        self.assertFalse(ok)
+        cur = db.get_meeting(self.cfg, mid)
+        self.assertNotEqual(cur.get('summary') or '', 'stale-resumary')
+
     def test_stale_set_markdown_path_does_not_overwrite(self):
         src=Path(self.cfg["watch_dir"])/"m.wav"; src.write_bytes(b"RIFF")
         st=src.stat(); mid=db.insert_scanned(self.cfg,src,'fpm',st.st_size,st.st_mtime,'m','2026-01-01')
@@ -161,7 +177,11 @@ if __name__ == "__main__":
         with db.connect(self.cfg) as conn:
             conn.execute("UPDATE meetings SET status='queued', processing_token='', markdown_path='new.md' WHERE id=?", (mid,))
         m2=db.claim_next_queued(self.cfg)
-        ok=db.set_markdown_path(self.cfg, mid, 'old.md', task_token=m['processing_token'], task='process')
+        oldp=str(Path(self.cfg['library_dir'])/'old.md'); newp=str(Path(self.cfg['library_dir'])/'new.md'); Path(newp).write_text('n',encoding='utf-8'); ok=db.set_markdown_path(self.cfg, mid, oldp, task_token=m['processing_token'], task='process')
         self.assertFalse(ok)
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur.get('markdown_path'), 'new.md')
+
+
+if __name__ == "__main__":
+    unittest.main()

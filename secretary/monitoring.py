@@ -226,11 +226,23 @@ def _rotate_metrics_if_needed(path: Path, max_bytes: int = 10 * 1024 * 1024, kee
         logger.exception("Не удалось ротировать metrics.jsonl")
 
 
+_METRICS_LAST: dict[str, float] = {}
+
+
 def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, Any]:
+    include_torch = bool(fields.pop("include_torch", False))
+    now_m = time.monotonic()
+    mkey = f"{event}:{fields.get('meeting_id','')}:{fields.get('task','')}:{fields.get('stage','')}"
+    if include_torch and event in {"stage", "heartbeat", "subprocess_heartbeat"}:
+        last = _METRICS_LAST.get(mkey, 0.0)
+        if now_m - last < 15:
+            include_torch = False
+        else:
+            _METRICS_LAST[mkey] = now_m
     rec = collect_metrics(
         pid=fields.pop("pid", None),
         include_gpu=fields.pop("include_gpu", True),
-        include_torch=fields.pop("include_torch", False),
+        include_torch=include_torch,
     )
     rec["event"] = event
     rec.update(fields)
@@ -241,13 +253,12 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
             fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
         logger.exception("Не удалось записать metrics.jsonl")
-    # also log compact summary to worker.log
     try:
         gpu = rec.get("gpu", {}).get("gpus", [{}])
         g0 = gpu[0] if gpu else {}
         proc = rec.get("process", {})
         logger.info(
-            "METRICS event=%s mem=%s/%sMB swap=%sMB gpu=%sMB/%sMB util=%s%% rss=%sMB load=%s",
+            "METRICS event=%s mem=%s/%sMB swap=%sMB gpu=%sMB/%sMB util=%s%% temp=%sC power=%sW rss=%sMB load=%s",
             event,
             rec.get("mem_used_mb"),
             rec.get("mem_total_mb"),
@@ -255,6 +266,8 @@ def log_metrics(config: dict[str, Any], event: str, **fields: Any) -> dict[str, 
             g0.get("mem_used_mb", "?"),
             g0.get("mem_total_mb", "?"),
             g0.get("util_gpu_pct", "?"),
+            g0.get("temp_c", "?"),
+            g0.get("power_w", "?"),
             round(int(proc.get("VmRSS", 0)) / 1024 / 1024, 1) if proc.get("VmRSS") else "?",
             rec.get("load_1m"),
         )

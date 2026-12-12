@@ -83,7 +83,27 @@ if [ -f .worker.pid ]; then
   fi
 fi
 
-if [ ! -f .worker.pid ]; then
+# also treat active .worker.lock as running worker (same authority as worker.py)
+worker_lock_active() {
+  .venv/bin/python - <<'PYLOCK' >/dev/null 2>&1
+import fcntl
+from pathlib import Path
+p=Path('.worker.lock')
+if not p.exists():
+    raise SystemExit(1)
+with p.open('a+', encoding='utf-8') as fh:
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX|fcntl.LOCK_NB)
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        raise SystemExit(1)
+    except OSError:
+        raise SystemExit(0)
+PYLOCK
+}
+
+if worker_lock_active; then
+  echo "Обработчик уже запущен (lock active)"
+elif [ ! -f .worker.pid ]; then
   nohup env PYTHONUNBUFFERED=1 .venv/bin/python worker.py >> logs/worker.log 2>&1 &
   echo "$!" > .worker.pid
   echo "Обработчик запущен, PID $!"

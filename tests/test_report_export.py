@@ -28,14 +28,15 @@ class ReportExportTests(unittest.TestCase):
         for k in ['watch_dir','library_dir','reports_dir','models_dir']:
             __import__('pathlib').Path(cfg[k]).mkdir(parents=True, exist_ok=True)
         db.init_db(cfg)
-        rid=db.insert_report(cfg,'t','r','p','content',str(root/'r.md'))
+        reports_dir = __import__('pathlib').Path(cfg['reports_dir'])
+        rid=db.insert_report(cfg,'t','r','p','content',str(reports_dir/'r.md'))
         db.update_report_export_status(cfg,rid,docx_status='error',export_error='boom')
-        db.update_report_paths(cfg,rid,path_docx=str(root/'r.docx'))
+        db.update_report_paths(cfg,rid,path_docx=str(reports_dir/'r.docx'))
         r=db.get_report(cfg,rid)
         self.assertEqual(r['docx_status'],'ok')
         # export_error clears only when all formats are ok/skipped
         self.assertEqual(r.get('export_error') or '', 'boom')
-        db.update_report_paths(cfg,rid,path_pdf=str(root/'r.pdf'))
+        db.update_report_paths(cfg,rid,path_pdf=str(reports_dir/'r.pdf'))
         r=db.get_report(cfg,rid)
         self.assertEqual(r.get('export_error') or '', '')
         tmp.cleanup()

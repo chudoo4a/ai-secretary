@@ -57,6 +57,29 @@ class PipelineLlmTests(unittest.TestCase):
         self.assertGreater(len(audio), 1000)
         self.assertLessEqual(float(np.max(np.abs(audio))), 1.0)
 
+    def test_load_whisper_model_cpu_downgrades_int8_float16(self) -> None:
+        with mock.patch("faster_whisper.WhisperModel") as wm:
+            wm.return_value = mock.sentinel.model
+            model = pipeline._load_whisper_model(self.config, "cpu", "int8_float16")
+        self.assertIs(model, mock.sentinel.model)
+        self.assertEqual(wm.call_args.kwargs["compute_type"], "int8")
+
+    def test_load_whisper_model_falls_back_on_unsupported_compute_type(self) -> None:
+        err = ValueError(
+            "Requested int8 compute type, but the target device or backend "
+            "do not support efficient int8 computation."
+        )
+        with mock.patch("faster_whisper.WhisperModel", side_effect=[err, mock.sentinel.model]) as wm:
+            model = pipeline._load_whisper_model(self.config, "cpu", "int8")
+        self.assertIs(model, mock.sentinel.model)
+        self.assertEqual(wm.call_args_list[0].kwargs["compute_type"], "int8")
+        self.assertEqual(wm.call_args_list[1].kwargs["compute_type"], "float32")
+
+    def test_load_whisper_model_reraises_unrelated_value_error(self) -> None:
+        with mock.patch("faster_whisper.WhisperModel", side_effect=ValueError("bad model")):
+            with self.assertRaises(ValueError):
+                pipeline._load_whisper_model(self.config, "cpu", "int8")
+
     def test_assign_speakers_and_build_chunks(self) -> None:
         segments = [
             {"start": 0.0, "end": 1.0, "speaker": "", "text": "Привет"},
@@ -133,6 +156,29 @@ class PipelineLlmTests(unittest.TestCase):
         with mock.patch("requests.post", side_effect=requests.RequestException("down")):
             with self.assertRaises(llm.OllamaError):
                 llm.ollama_chat(self.config, [{"role": "user", "content": "hi"}])
+
+    def test_ollama_chat_limits_gpu_layers(self) -> None:
+        """num_gpu в options ограничивает пик VRAM Ollama (см. llm_num_gpu)."""
+        ok = mock.Mock()
+        ok.status_code = 200
+        ok.json.return_value = {"message": {"content": "ok"}}
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(self.config, [{"role": "user", "content": "hi"}])
+        options = post.call_args.kwargs["json"]["options"]
+        self.assertEqual(options["num_gpu"], 22)
+
+        cfg = dict(self.config)
+        cfg["llm_num_gpu"] = 0
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(cfg, [{"role": "user", "content": "hi"}])
+        self.assertEqual(post.call_args.kwargs["json"]["options"]["num_gpu"], 0)
+
+        # значение по умолчанию, если ключа нет в конфиге
+        cfg = dict(self.config)
+        cfg.pop("llm_num_gpu", None)
+        with mock.patch("requests.post", return_value=ok) as post:
+            llm.ollama_chat(cfg, [{"role": "user", "content": "hi"}])
+        self.assertEqual(post.call_args.kwargs["json"]["options"]["num_gpu"], 22)
 
     def test_ollama_embed_paths(self) -> None:
         cfg = dict(self.config)

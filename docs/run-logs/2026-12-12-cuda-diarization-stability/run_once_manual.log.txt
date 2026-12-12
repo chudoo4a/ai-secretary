@@ -1,0 +1,1307 @@
+2026-12-11 22:54:22,544 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:54:22,662 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1005.9/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=33.7MB load=0.12
+2026-12-11 22:54:28,790 INFO worker: Новых файлов: 1
+2026-12-11 22:54:28,800 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:54:28,901 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1029.9/7863.7MB swap=0.0MB gpu=455MB/6144MB util=17% rss=34.1MB load=0.19
+2026-12-11 22:54:28,923 INFO worker: Взял в обработку #13 2026-12-09_13-03-03_Conference_.mp4
+2026-12-11 22:54:29,020 INFO monitoring: METRICS event=meeting_claimed mem=1033.4/7863.7MB swap=0.0MB gpu=455MB/6144MB util=17% rss=34.1MB load=0.19
+2026-12-11 22:54:32,701 INFO monitoring: METRICS event=heartbeat mem=1224.7/7863.7MB swap=0.0MB gpu=455MB/6144MB util=17% rss=34.4MB load=0.26
+Ошибка обработки встречи #13
+Traceback (most recent call last):
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 1018, in process_meeting
+    audio = decode_audio(source)
+            ^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 70, in decode_audio
+    return decode(str(source), sampling_rate=16000)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/faster_whisper/audio.py", line 46, in decode_audio
+    with av.open(input_file, mode="r", metadata_errors="ignore") as container:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "av/container/core.py", line 591, in av.container.core.open
+    return InputContainer(
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 353, in av.container.core.Container.__cinit__
+    self.err_check(res)
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 378, in av.container.core.Container.err_check
+    return err_check(value, filename=self.name)
+    ^^^^^^^^^^^
+  File "av/error.py", line 354, in av.error.err_check
+    raise cls(code, message, filename, log)
+    ^^^^^^^^^^^
+av.error.InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-11 22:54:34,132 ERROR worker: Ошибка подпроцесса обработки #13: InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-11 22:54:34,191 INFO monitoring: METRICS event=subprocess_reported_error mem=1282.4/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:54:34,372 INFO monitoring: METRICS event=meeting_failed mem=1047.8/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:54:34,382 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:54:34,464 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1078.5/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:54:34,478 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:54:34,561 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1101.8/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:54:34,582 INFO worker: Пересобираю конспект #1
+2026-12-11 22:54:34,676 INFO monitoring: METRICS event=meeting_claimed mem=1102.9/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:54:34,847 INFO monitoring: METRICS event=resummary_start mem=1102.7/7863.7MB swap=0.0MB gpu=455MB/6144MB util=16% rss=34.4MB load=0.26
+2026-12-11 22:55:01,168 INFO monitoring: METRICS event=heartbeat mem=1230.3/7863.7MB swap=0.0MB gpu=3720MB/6144MB util=11% rss=34.7MB load=0.96
+2026-12-11 22:55:31,592 INFO monitoring: METRICS event=heartbeat mem=1538.4/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=32% rss=34.7MB load=1.33
+2026-12-11 22:56:01,242 INFO monitoring: METRICS event=resummary_done mem=1117.1/7863.7MB swap=0.0MB gpu=422MB/6144MB util=36% rss=34.8MB load=2.46
+2026-12-11 22:56:01,242 INFO secretary.pipeline: Конспект пересобран для встречи #1
+2026-12-11 22:56:01,600 INFO monitoring: METRICS event=meeting_done mem=1048.2/7863.7MB swap=0.0MB gpu=422MB/6144MB util=36% rss=34.8MB load=2.46
+2026-12-11 22:56:01,612 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:56:01,723 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1116.8/7863.7MB swap=0.0MB gpu=422MB/6144MB util=36% rss=34.8MB load=2.46
+2026-12-11 22:56:01,802 INFO worker: Пересобираю конспект #2
+2026-12-11 22:56:01,957 INFO monitoring: METRICS event=meeting_claimed mem=1149.9/7863.7MB swap=0.0MB gpu=422MB/6144MB util=36% rss=35.0MB load=2.46
+2026-12-11 22:56:02,062 INFO monitoring: METRICS event=heartbeat mem=1152.5/7863.7MB swap=0.0MB gpu=422MB/6144MB util=2% rss=35.0MB load=2.46
+2026-12-11 22:56:02,246 INFO monitoring: METRICS event=resummary_start mem=1158.1/7863.7MB swap=0.0MB gpu=422MB/6144MB util=2% rss=35.0MB load=2.46
+2026-12-11 22:56:02,266 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-11 22:56:32,567 INFO monitoring: METRICS event=heartbeat mem=1557.9/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=100% rss=35.1MB load=2.12
+2026-12-11 22:57:02,865 INFO monitoring: METRICS event=heartbeat mem=1528.5/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=35% rss=35.2MB load=2.53
+2026-12-11 22:57:33,135 INFO monitoring: METRICS event=heartbeat mem=1531.2/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=38% rss=35.2MB load=3.24
+2026-12-11 22:57:36,821 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-11 22:58:03,374 INFO monitoring: METRICS event=heartbeat mem=1737.7/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=92% rss=35.2MB load=3.38
+2026-12-11 22:58:33,617 INFO monitoring: METRICS event=heartbeat mem=1720.7/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=36% rss=35.2MB load=3.68
+2026-12-11 22:59:03,286 INFO monitoring: METRICS event=resummary_done mem=1084.7/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,286 INFO secretary.pipeline: Конспект пересобран для встречи #2
+2026-12-11 22:59:03,573 INFO monitoring: METRICS event=meeting_done mem=979.9/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,587 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 22:59:03,669 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1087.2/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,689 INFO worker: Пересобираю конспект #3
+2026-12-11 22:59:03,748 INFO monitoring: METRICS event=meeting_claimed mem=1123.1/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,884 INFO monitoring: METRICS event=resummary_start mem=1090.1/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,902 INFO monitoring: METRICS event=heartbeat mem=1144.4/7863.7MB swap=0.0MB gpu=422MB/6144MB util=28% rss=35.4MB load=3.81
+2026-12-11 22:59:03,904 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-11 22:59:34,116 INFO monitoring: METRICS event=heartbeat mem=1535.4/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=100% rss=35.4MB load=3.08
+2026-12-11 23:00:04,648 INFO monitoring: METRICS event=heartbeat mem=1532.9/7863.7MB swap=0.0MB gpu=4355MB/6144MB util=33% rss=35.4MB load=2.72
+2026-12-11 23:00:28,935 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-11 23:00:30,146 INFO monitoring: METRICS event=heartbeat mem=1672.2/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=45% rss=35.4MB load=3.16
+2026-12-11 23:00:35,227 INFO monitoring: METRICS event=heartbeat mem=1678.3/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=95% rss=35.4MB load=2.99
+2026-12-11 23:01:00,435 INFO monitoring: METRICS event=heartbeat mem=1679.4/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=37% rss=35.4MB load=3.03
+2026-12-11 23:01:05,570 INFO monitoring: METRICS event=heartbeat mem=1691.9/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=33% rss=35.4MB load=3.19
+2026-12-11 23:01:30,789 INFO monitoring: METRICS event=heartbeat mem=1761.9/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=90% rss=35.4MB load=3.23
+2026-12-11 23:01:35,883 INFO monitoring: METRICS event=heartbeat mem=1766.3/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=35% rss=35.4MB load=3.29
+2026-12-11 23:02:01,087 INFO monitoring: METRICS event=heartbeat mem=1766.0/7863.7MB swap=0.0MB gpu=4329MB/6144MB util=33% rss=35.4MB load=3.53
+2026-12-11 23:02:21,648 INFO monitoring: METRICS event=resummary_done mem=1073.7/7863.7MB swap=0.0MB gpu=422MB/6144MB util=34% rss=35.5MB load=3.66
+2026-12-11 23:02:21,648 INFO secretary.pipeline: Конспект пересобран для встречи #3
+2026-12-11 23:02:21,838 INFO monitoring: METRICS event=meeting_done mem=1055.8/7863.7MB swap=0.0MB gpu=422MB/6144MB util=34% rss=35.5MB load=3.66
+2026-12-11 23:02:21,848 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:02:21,897 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1079.2/7863.7MB swap=0.0MB gpu=422MB/6144MB util=34% rss=35.5MB load=3.66
+2026-12-11 23:02:21,912 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:02:21,999 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1001.1/7863.7MB swap=0.0MB gpu=422MB/6144MB util=17% rss=35.5MB load=3.66
+2026-12-11 23:02:22,035 INFO worker: Диаризация #5 2026-12-02_10-59-23_Conference_Эксплуатация SSO.mp4
+2026-12-11 23:02:22,088 INFO monitoring: METRICS event=meeting_claimed mem=1124.4/7863.7MB swap=0.0MB gpu=431MB/6144MB util=17% rss=35.5MB load=3.66
+2026-12-11 23:02:31,336 INFO monitoring: METRICS event=heartbeat mem=1476.5/7863.7MB swap=0.0MB gpu=422MB/6144MB util=10% rss=35.5MB load=3.33
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:03:02,114 INFO monitoring: METRICS event=heartbeat mem=2222.1/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=0% rss=35.5MB load=2.41
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:03:32,891 INFO monitoring: METRICS event=heartbeat mem=2208.7/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=95% rss=35.5MB load=1.87
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-11 23:04:03,187 INFO monitoring: METRICS event=heartbeat mem=2399.5/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.5MB load=1.93
+2026-12-11 23:04:33,460 INFO monitoring: METRICS event=heartbeat mem=2395.0/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.5MB load=2.64
+2026-12-11 23:05:03,687 INFO monitoring: METRICS event=heartbeat mem=2457.8/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.5MB load=3.05
+2026-12-11 23:05:06,094 INFO monitoring: METRICS event=meeting_done mem=995.1/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.5MB load=3.05
+2026-12-11 23:05:06,103 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:05:06,179 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1001.5/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.5MB load=3.05
+2026-12-11 23:05:06,201 INFO worker: Диаризация #6 2026-12-02_13-28-05_Conference_Эксплуатация SSO.mp4
+2026-12-11 23:05:06,277 INFO monitoring: METRICS event=meeting_claimed mem=1001.1/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.7MB load=3.05
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:05:35,145 INFO monitoring: METRICS event=heartbeat mem=2240.0/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=93% rss=35.7MB load=2.24
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:06:00,894 INFO monitoring: METRICS event=heartbeat mem=2251.2/7863.7MB swap=0.1MB gpu=543MB/6144MB util=67% rss=35.7MB load=1.84
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:06:31,303 INFO monitoring: METRICS event=heartbeat mem=2288.8/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=25% rss=35.7MB load=1.47
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:07:01,967 INFO monitoring: METRICS event=heartbeat mem=2259.6/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=94% rss=35.7MB load=1.21
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:07:32,249 INFO monitoring: METRICS event=heartbeat mem=2241.8/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=95% rss=35.7MB load=1.05
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-11 23:08:02,859 INFO monitoring: METRICS event=heartbeat mem=2349.0/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.7MB load=1.99
+2026-12-11 23:08:33,076 INFO monitoring: METRICS event=heartbeat mem=2447.1/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.7MB load=3.17
+2026-12-11 23:09:03,324 INFO monitoring: METRICS event=heartbeat mem=2557.2/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.7MB load=3.35
+2026-12-11 23:09:33,578 INFO monitoring: METRICS event=heartbeat mem=2591.5/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.7MB load=3.71
+2026-12-11 23:09:50,068 INFO monitoring: METRICS event=meeting_done mem=1029.1/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.7MB load=3.78
+2026-12-11 23:09:50,079 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:09:50,159 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1031.4/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.7MB load=3.78
+2026-12-11 23:09:50,178 INFO worker: Диаризация #7 2026-12-03_15-59-59_Conference_Эксплуатация SSO.mp4
+2026-12-11 23:09:50,272 INFO monitoring: METRICS event=meeting_claimed mem=1035.0/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.78
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:10:03,817 INFO monitoring: METRICS event=heartbeat mem=2239.2/7863.7MB swap=0.1MB gpu=543MB/6144MB util=95% rss=35.8MB load=3.16
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:10:34,399 INFO monitoring: METRICS event=heartbeat mem=2295.0/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=88% rss=35.8MB load=2.31
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:11:04,784 INFO monitoring: METRICS event=heartbeat mem=2297.0/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=93% rss=35.8MB load=1.74
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-11 23:11:35,068 INFO monitoring: METRICS event=heartbeat mem=2261.3/7863.7MB swap=0.1MB gpu=1543MB/6144MB util=0% rss=35.8MB load=1.38
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:12:00,310 INFO monitoring: METRICS event=heartbeat mem=2270.9/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=94% rss=35.8MB load=1.25
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:12:05,416 INFO monitoring: METRICS event=heartbeat mem=2272.9/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=95% rss=35.8MB load=1.23
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-11 23:12:30,638 INFO monitoring: METRICS event=heartbeat mem=2422.1/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=2.12
+2026-12-11 23:12:35,726 INFO monitoring: METRICS event=heartbeat mem=2464.7/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=2.27
+2026-12-11 23:13:00,975 INFO monitoring: METRICS event=heartbeat mem=2559.8/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=2.99
+2026-12-11 23:13:31,242 INFO monitoring: METRICS event=heartbeat mem=2516.6/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=3.39
+2026-12-11 23:14:01,521 INFO monitoring: METRICS event=heartbeat mem=2492.8/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=3.49
+2026-12-11 23:14:06,063 INFO monitoring: METRICS event=meeting_done mem=1081.8/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.53
+2026-12-11 23:14:06,073 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:14:06,150 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1083.8/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.53
+2026-12-11 23:14:06,258 INFO worker: Диаризация #8 2026-12-07_13-05-30_Conference_Эксплуатация SSO.mp4
+2026-12-11 23:14:06,338 INFO monitoring: METRICS event=meeting_claimed mem=1099.8/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.53
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-11 23:14:32,392 INFO monitoring: METRICS event=heartbeat mem=2170.1/7863.7MB swap=0.1MB gpu=543MB/6144MB util=0% rss=35.8MB load=2.66
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-11 23:15:02,993 INFO monitoring: METRICS event=heartbeat mem=2258.5/7863.7MB swap=0.1MB gpu=543MB/6144MB util=8% rss=35.8MB load=2.13
+2026-12-11 23:15:33,225 INFO monitoring: METRICS event=heartbeat mem=2394.9/7863.7MB swap=0.1MB gpu=543MB/6144MB util=10% rss=35.8MB load=2.73
+2026-12-11 23:15:56,042 INFO monitoring: METRICS event=meeting_done mem=1026.7/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.32
+2026-12-11 23:15:56,053 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-11 23:15:56,130 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1032.1/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.32
+2026-12-11 23:15:56,151 INFO worker: Диаризация #9 2026-12-08_10-31-54_Conference_Аварийная РТК Ключ.mp4
+2026-12-11 23:15:56,226 INFO monitoring: METRICS event=meeting_claimed mem=1032.7/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=3.32
+2026-12-11 23:16:03,494 INFO monitoring: METRICS event=heartbeat mem=1522.9/7863.7MB swap=0.1MB gpu=422MB/6144MB util=10% rss=35.8MB load=2.97
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:16:33,903 INFO monitoring: METRICS event=heartbeat mem=2308.4/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=89% rss=35.8MB load=2.12
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:17:04,413 INFO monitoring: METRICS event=heartbeat mem=2285.8/7863.7MB swap=0.1MB gpu=543MB/6144MB util=95% rss=35.8MB load=1.75
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:17:34,700 INFO monitoring: METRICS event=heartbeat mem=2353.0/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=19% rss=35.8MB load=1.45
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:18:04,989 INFO monitoring: METRICS event=heartbeat mem=2352.1/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=95% rss=35.8MB load=1.28
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-11 23:18:30,246 INFO monitoring: METRICS event=heartbeat mem=2313.6/7863.7MB swap=0.1MB gpu=3495MB/6144MB util=0% rss=35.8MB load=1.1
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-11 23:18:35,331 INFO monitoring: METRICS event=heartbeat mem=2334.7/7863.7MB swap=0.1MB gpu=573MB/6144MB util=1% rss=35.8MB load=1.17
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+=== restart 2026-12-12T10:35:19+03:00 ===
+2026-12-12 10:35:20,279 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:35:20,365 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=976.7/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.4W rss=34.1MB load=0.11
+2026-12-12 10:35:27,237 INFO worker: Новых файлов: 1
+2026-12-12 10:35:27,247 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:35:27,324 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=980.0/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.23W rss=34.5MB load=0.49
+2026-12-12 10:35:27,513 INFO worker: Взял в обработку #14 2026-12-09_13-03-03_Conference_.mp4
+2026-12-12 10:35:27,587 INFO monitoring: METRICS event=meeting_claimed mem=986.8/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.41W rss=34.5MB load=0.49
+2026-12-12 10:35:30,873 INFO monitoring: METRICS event=heartbeat mem=1151.4/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=6.8W rss=34.7MB load=0.53
+Ошибка обработки встречи #14
+Traceback (most recent call last):
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 1018, in process_meeting
+    audio = decode_audio(source)
+            ^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 70, in decode_audio
+    return decode(str(source), sampling_rate=16000)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/faster_whisper/audio.py", line 46, in decode_audio
+    with av.open(input_file, mode="r", metadata_errors="ignore") as container:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "av/container/core.py", line 591, in av.container.core.open
+    return InputContainer(
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 353, in av.container.core.Container.__cinit__
+    self.err_check(res)
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 378, in av.container.core.Container.err_check
+    return err_check(value, filename=self.name)
+    ^^^^^^^^^^^
+  File "av/error.py", line 354, in av.error.err_check
+    raise cls(code, message, filename, log)
+    ^^^^^^^^^^^
+av.error.InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-12 10:35:34,708 ERROR worker: Ошибка подпроцесса обработки #14: InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-12 10:35:34,755 INFO monitoring: METRICS event=subprocess_reported_error mem=1270.3/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.21W rss=34.8MB load=0.53
+2026-12-12 10:35:35,111 INFO monitoring: METRICS event=meeting_failed mem=1074.0/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.26W rss=34.7MB load=0.53
+2026-12-12 10:35:35,119 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:35:35,194 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1042.2/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.26W rss=34.8MB load=0.53
+2026-12-12 10:35:35,206 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:35:35,278 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1046.9/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=7.73W rss=34.8MB load=0.53
+2026-12-12 10:35:35,357 INFO worker: Пересобираю конспект #5
+2026-12-12 10:35:35,441 INFO monitoring: METRICS event=meeting_claimed mem=1070.6/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=6.85W rss=34.8MB load=0.53
+2026-12-12 10:35:35,857 INFO monitoring: METRICS event=resummary_start mem=1096.6/7863.7MB swap=0.0MB gpu=152MB/6144MB util=6% temp=47C power=6.71W rss=34.8MB load=0.65
+2026-12-12 10:35:35,873 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-12 10:36:02,477 INFO monitoring: METRICS event=heartbeat mem=1539.9/7863.7MB swap=0.0MB gpu=4060MB/6144MB util=98% temp=58C power=43.48W rss=35.1MB load=1.03
+2026-12-12 10:36:33,735 INFO monitoring: METRICS event=heartbeat mem=1557.8/7863.7MB swap=0.1MB gpu=4060MB/6144MB util=100% temp=64C power=47.43W rss=35.1MB load=1.54
+2026-12-12 10:37:03,973 INFO monitoring: METRICS event=heartbeat mem=1531.0/7863.7MB swap=0.1MB gpu=4060MB/6144MB util=35% temp=63C power=34.47W rss=35.2MB load=2.41
+2026-12-12 10:37:05,686 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-12 10:37:34,555 INFO monitoring: METRICS event=heartbeat mem=1733.0/7863.7MB swap=0.1MB gpu=4060MB/6144MB util=36% temp=63C power=33.75W rss=35.2MB load=2.68
+2026-12-12 10:38:00,120 INFO monitoring: METRICS event=heartbeat mem=1796.7/7863.7MB swap=3.8MB gpu=4060MB/6144MB util=35% temp=64C power=28.63W rss=35.2MB load=2.94
+2026-12-12 10:38:05,279 INFO monitoring: METRICS event=heartbeat mem=1787.5/7863.7MB swap=3.8MB gpu=4060MB/6144MB util=35% temp=65C power=32.26W rss=35.3MB load=3.03
+2026-12-12 10:38:30,538 INFO monitoring: METRICS event=heartbeat mem=1773.2/7863.7MB swap=3.8MB gpu=4060MB/6144MB util=35% temp=65C power=30.88W rss=35.3MB load=3.36
+2026-12-12 10:38:35,619 INFO monitoring: METRICS event=heartbeat mem=1772.4/7863.7MB swap=3.8MB gpu=4060MB/6144MB util=35% temp=65C power=35.34W rss=35.3MB load=3.41
+2026-12-12 10:38:38,556 INFO monitoring: METRICS event=resummary_done mem=1104.1/7863.7MB swap=3.8MB gpu=152MB/6144MB util=32% temp=64C power=26.84W rss=35.5MB load=3.54
+2026-12-12 10:38:38,556 INFO secretary.pipeline: Конспект пересобран для встречи #5
+2026-12-12 10:38:38,746 INFO monitoring: METRICS event=meeting_done mem=985.3/7863.7MB swap=3.8MB gpu=152MB/6144MB util=32% temp=64C power=23.72W rss=35.5MB load=3.54
+2026-12-12 10:38:38,755 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:38:38,828 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=994.7/7863.7MB swap=3.8MB gpu=152MB/6144MB util=32% temp=64C power=23.75W rss=35.5MB load=3.54
+2026-12-12 10:38:38,855 INFO worker: Пересобираю конспект #6
+2026-12-12 10:38:38,926 INFO monitoring: METRICS event=meeting_claimed mem=1001.1/7863.7MB swap=3.8MB gpu=152MB/6144MB util=32% temp=64C power=23.74W rss=35.6MB load=3.54
+2026-12-12 10:38:39,076 INFO monitoring: METRICS event=resummary_start mem=1053.3/7863.7MB swap=3.8MB gpu=152MB/6144MB util=32% temp=64C power=23.74W rss=35.6MB load=3.54
+2026-12-12 10:38:39,093 INFO secretary.pipeline: Конспект: фрагмент 1 из 4
+2026-12-12 10:39:00,847 INFO monitoring: METRICS event=heartbeat mem=1508.2/7863.7MB swap=4.8MB gpu=4060MB/6144MB util=100% temp=70C power=48.77W rss=35.7MB load=2.67
+2026-12-12 10:39:05,927 INFO monitoring: METRICS event=heartbeat mem=1502.3/7863.7MB swap=4.8MB gpu=4060MB/6144MB util=100% temp=71C power=48.94W rss=35.7MB load=2.54
+2026-12-12 10:39:31,390 INFO monitoring: METRICS event=heartbeat mem=1514.7/7863.7MB swap=4.8MB gpu=4059MB/6144MB util=100% temp=72C power=49.31W rss=35.7MB load=2.01
+2026-12-12 10:40:02,159 INFO monitoring: METRICS event=heartbeat mem=1505.2/7863.7MB swap=4.8MB gpu=4064MB/6144MB util=35% temp=69C power=39.48W rss=35.7MB load=2.91
+2026-12-12 10:40:13,723 INFO secretary.pipeline: Конспект: фрагмент 2 из 4
+2026-12-12 10:40:33,644 INFO monitoring: METRICS event=heartbeat mem=1674.3/7863.7MB swap=6.0MB gpu=4084MB/6144MB util=100% temp=74C power=49.58W rss=35.7MB load=2.49
+2026-12-12 10:41:00,207 INFO monitoring: METRICS event=heartbeat mem=1676.2/7863.7MB swap=6.0MB gpu=4117MB/6144MB util=75% temp=74C power=45.96W rss=35.7MB load=1.98
+2026-12-12 10:41:05,727 INFO monitoring: METRICS event=heartbeat mem=1680.7/7863.7MB swap=6.0MB gpu=4145MB/6144MB util=37% temp=72C power=34.88W rss=35.7MB load=2.14
+2026-12-12 10:41:32,187 INFO secretary.pipeline: Конспект: фрагмент 3 из 4
+2026-12-12 10:42:02,382 INFO monitoring: METRICS event=heartbeat mem=1903.5/7863.7MB swap=6.0MB gpu=4161MB/6144MB util=100% temp=76C power=50.1W rss=35.7MB load=3.3
+2026-12-12 10:42:35,398 INFO monitoring: METRICS event=heartbeat mem=1958.6/7863.7MB swap=7.8MB gpu=4218MB/6144MB util=14% temp=70C power=27.36W rss=35.7MB load=3.45
+2026-12-12 10:43:01,151 INFO monitoring: METRICS event=heartbeat mem=1934.9/7863.7MB swap=7.8MB gpu=4210MB/6144MB util=26% temp=69C power=23.62W rss=35.7MB load=3.8
+2026-12-12 10:43:04,495 INFO secretary.pipeline: Конспект: фрагмент 4 из 4
+2026-12-12 10:43:34,876 INFO monitoring: METRICS event=heartbeat mem=2197.8/7863.7MB swap=7.8MB gpu=4221MB/6144MB util=96% temp=74C power=50.13W rss=35.7MB load=3.72
+2026-12-12 10:44:03,990 INFO monitoring: METRICS event=heartbeat mem=2179.8/7863.7MB swap=7.8MB gpu=4221MB/6144MB util=25% temp=70C power=30.28W rss=35.7MB load=4.06
+2026-12-12 10:44:32,098 INFO monitoring: METRICS event=heartbeat mem=2230.1/7863.7MB swap=7.8MB gpu=4221MB/6144MB util=30% temp=69C power=23.93W rss=35.7MB load=4.35
+2026-12-12 10:45:04,215 INFO monitoring: METRICS event=heartbeat mem=2213.4/7863.7MB swap=7.8MB gpu=4204MB/6144MB util=9% temp=69C power=26.43W rss=35.7MB load=4.21
+2026-12-12 10:45:27,751 INFO monitoring: METRICS event=resummary_done mem=1148.5/7863.7MB swap=7.8MB gpu=291MB/6144MB util=6% temp=68C power=22.79W rss=36.2MB load=4.21
+2026-12-12 10:45:27,751 INFO secretary.pipeline: Конспект пересобран для встречи #6
+2026-12-12 10:45:28,292 INFO monitoring: METRICS event=meeting_done mem=1128.5/7863.7MB swap=7.8MB gpu=290MB/6144MB util=6% temp=68C power=22.73W rss=36.2MB load=4.21
+2026-12-12 10:45:28,303 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:45:28,387 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1196.5/7863.7MB swap=7.8MB gpu=290MB/6144MB util=6% temp=68C power=22.73W rss=36.2MB load=4.21
+2026-12-12 10:45:31,550 INFO worker: Пересобираю конспект #7
+2026-12-12 10:45:31,701 INFO monitoring: METRICS event=meeting_claimed mem=1164.4/7863.7MB swap=7.8MB gpu=290MB/6144MB util=5% temp=69C power=24.88W rss=36.2MB load=4.03
+2026-12-12 10:45:32,115 INFO monitoring: METRICS event=resummary_start mem=1156.8/7863.7MB swap=7.8MB gpu=290MB/6144MB util=5% temp=69C power=24.87W rss=36.2MB load=4.03
+2026-12-12 10:45:32,141 INFO secretary.pipeline: Конспект: фрагмент 1 из 3
+2026-12-12 10:45:32,801 INFO monitoring: METRICS event=heartbeat mem=1251.3/7863.7MB swap=7.7MB gpu=289MB/6144MB util=0% temp=68C power=13.39W rss=36.2MB load=4.03
+2026-12-12 10:46:33,209 INFO monitoring: METRICS event=heartbeat mem=1307.8/7863.7MB swap=7.7MB gpu=3594MB/6144MB util=0% temp=58C power=6.18W rss=36.2MB load=2.91
+2026-12-12 10:47:00,165 INFO monitoring: METRICS event=heartbeat mem=1595.5/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=100% temp=69C power=46.04W rss=36.2MB load=2.25
+2026-12-12 10:47:05,949 INFO monitoring: METRICS event=heartbeat mem=1600.0/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=100% temp=70C power=48.68W rss=36.2MB load=2.23
+2026-12-12 10:47:31,857 INFO monitoring: METRICS event=heartbeat mem=1598.8/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=100% temp=74C power=49.52W rss=36.2MB load=1.86
+2026-12-12 10:48:03,186 INFO monitoring: METRICS event=heartbeat mem=1603.8/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=37% temp=69C power=30.86W rss=36.2MB load=2.7
+2026-12-12 10:48:20,779 INFO secretary.pipeline: Конспект: фрагмент 2 из 3
+2026-12-12 10:48:34,550 INFO monitoring: METRICS event=heartbeat mem=1784.3/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=99% temp=75C power=50.53W rss=36.2MB load=2.55
+2026-12-12 10:49:00,399 INFO monitoring: METRICS event=heartbeat mem=1771.9/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=100% temp=78C power=50.8W rss=36.2MB load=2.26
+2026-12-12 10:49:05,502 INFO monitoring: METRICS event=heartbeat mem=1779.8/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=26% temp=76C power=46.7W rss=36.2MB load=2.16
+2026-12-12 10:49:30,716 INFO monitoring: METRICS event=heartbeat mem=1769.9/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=37% temp=71C power=31.27W rss=36.2MB load=2.79
+2026-12-12 10:49:35,804 INFO monitoring: METRICS event=heartbeat mem=1769.7/7863.7MB swap=7.7MB gpu=4204MB/6144MB util=38% temp=71C power=30.09W rss=36.2MB load=2.89
+2026-12-12 10:49:41,415 INFO secretary.pipeline: Конспект: фрагмент 3 из 3
+2026-12-12 10:50:01,027 INFO monitoring: METRICS event=heartbeat mem=1913.1/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=23% temp=74C power=33.62W rss=36.2MB load=2.8
+2026-12-12 10:50:32,024 INFO monitoring: METRICS event=heartbeat mem=1950.9/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=33% temp=70C power=30.67W rss=36.2MB load=3.66
+2026-12-12 10:51:02,644 INFO monitoring: METRICS event=heartbeat mem=2036.7/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=22% temp=73C power=32.97W rss=36.2MB load=3.37
+2026-12-12 10:51:33,501 INFO monitoring: METRICS event=heartbeat mem=2055.1/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=19% temp=70C power=30.82W rss=36.2MB load=3.62
+2026-12-12 10:52:04,248 INFO monitoring: METRICS event=heartbeat mem=2057.9/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=35% temp=70C power=30.25W rss=36.2MB load=3.77
+2026-12-12 10:52:28,775 INFO monitoring: METRICS event=resummary_done mem=1161.1/7863.7MB swap=8.2MB gpu=297MB/6144MB util=43% temp=69C power=22.9W rss=36.2MB load=3.85
+2026-12-12 10:52:28,775 INFO secretary.pipeline: Конспект пересобран для встречи #7
+2026-12-12 10:52:29,248 INFO monitoring: METRICS event=meeting_done mem=1154.4/7863.7MB swap=8.2MB gpu=297MB/6144MB util=43% temp=69C power=22.75W rss=36.2MB load=3.85
+2026-12-12 10:52:29,259 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:52:29,317 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1166.2/7863.7MB swap=8.2MB gpu=297MB/6144MB util=43% temp=69C power=22.77W rss=36.2MB load=3.85
+2026-12-12 10:52:29,368 INFO worker: Пересобираю конспект #8
+2026-12-12 10:52:29,443 INFO monitoring: METRICS event=meeting_claimed mem=1185.2/7863.7MB swap=8.2MB gpu=297MB/6144MB util=5% temp=69C power=22.77W rss=36.2MB load=3.85
+2026-12-12 10:52:29,829 INFO monitoring: METRICS event=resummary_start mem=1297.4/7863.7MB swap=8.2MB gpu=314MB/6144MB util=5% temp=69C power=22.73W rss=36.2MB load=3.85
+2026-12-12 10:52:29,853 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-12 10:53:00,250 INFO monitoring: METRICS event=heartbeat mem=1590.3/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=93% temp=78C power=50.8W rss=36.2MB load=3.34
+2026-12-12 10:53:05,373 INFO monitoring: METRICS event=heartbeat mem=1585.9/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=100% temp=78C power=50.96W rss=36.2MB load=3.15
+2026-12-12 10:53:31,129 INFO monitoring: METRICS event=heartbeat mem=1594.1/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=34% temp=75C power=30.65W rss=36.2MB load=2.66
+2026-12-12 10:54:02,041 INFO monitoring: METRICS event=heartbeat mem=1595.9/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=34% temp=72C power=31.42W rss=36.2MB load=3.43
+2026-12-12 10:54:08,298 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-12 10:54:32,460 INFO monitoring: METRICS event=heartbeat mem=1776.4/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=38% temp=72C power=30.15W rss=36.2MB load=3.56
+2026-12-12 10:55:03,102 INFO monitoring: METRICS event=heartbeat mem=1814.6/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=36% temp=72C power=26.97W rss=36.2MB load=3.55
+2026-12-12 10:55:33,647 INFO monitoring: METRICS event=heartbeat mem=1815.2/7863.7MB swap=8.2MB gpu=4204MB/6144MB util=24% temp=71C power=30.31W rss=36.2MB load=3.78
+2026-12-12 10:56:04,166 INFO monitoring: METRICS event=resummary_done mem=1104.5/7863.7MB swap=8.2MB gpu=297MB/6144MB util=33% temp=70C power=23.05W rss=36.2MB load=3.87
+2026-12-12 10:56:04,166 INFO secretary.pipeline: Конспект пересобран для встречи #8
+2026-12-12 10:56:04,519 INFO monitoring: METRICS event=meeting_done mem=1151.4/7863.7MB swap=8.2MB gpu=297MB/6144MB util=33% temp=70C power=22.99W rss=36.2MB load=3.87
+2026-12-12 10:56:04,531 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:56:04,624 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1087.7/7863.7MB swap=8.2MB gpu=297MB/6144MB util=11% temp=70C power=22.99W rss=36.2MB load=3.87
+2026-12-12 10:56:04,655 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 10:56:04,708 INFO monitoring: METRICS event=heartbeat mem=1189.6/7863.7MB swap=8.2MB gpu=299MB/6144MB util=11% temp=70C power=22.99W rss=36.2MB load=3.87
+2026-12-12 10:56:04,724 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1220.1/7863.7MB swap=8.2MB gpu=305MB/6144MB util=11% temp=70C power=22.99W rss=36.2MB load=3.87
+2026-12-12 10:56:04,820 INFO worker: Диаризация #10 2026-12-09_11-00-28_Conference_Эксплуатация SSO.mp4
+2026-12-12 10:56:04,881 INFO monitoring: METRICS event=meeting_claimed mem=1286.4/7863.7MB swap=8.2MB gpu=306MB/6144MB util=11% temp=70C power=23.09W rss=36.2MB load=3.87
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-12 10:56:30,758 INFO monitoring: METRICS event=heartbeat mem=2253.8/7863.7MB swap=8.3MB gpu=3370MB/6144MB util=94% temp=74C power=50.31W rss=36.2MB load=2.82
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-12 10:56:35,960 INFO monitoring: METRICS event=heartbeat mem=2253.6/7863.7MB swap=8.3MB gpu=3370MB/6144MB util=93% temp=76C power=56.9W rss=36.2MB load=2.75
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+=== restart test #4 2026-12-12T11:22:08+03:00 ===
+2026-12-12 11:22:08,592 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:08,675 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=952.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=53C power=7.43W rss=34.0MB load=0.61
+2026-12-12 11:22:14,794 INFO worker: Новых файлов: 1
+2026-12-12 11:22:14,808 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:14,907 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=962.0/7863.7MB swap=0.0MB gpu=181MB/6144MB util=17% temp=53C power=7.44W rss=34.4MB load=0.64
+2026-12-12 11:22:14,932 INFO worker: Взял в обработку #15 2026-12-09_13-03-03_Conference_.mp4
+2026-12-12 11:22:15,022 INFO monitoring: METRICS event=meeting_claimed mem=959.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=17% temp=53C power=8.1W rss=34.4MB load=0.64
+Ошибка обработки встречи #15
+Traceback (most recent call last):
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 1030, in process_meeting
+    audio = decode_audio(source)
+            ^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 70, in decode_audio
+    return decode(str(source), sampling_rate=16000)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/faster_whisper/audio.py", line 46, in decode_audio
+    with av.open(input_file, mode="r", metadata_errors="ignore") as container:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "av/container/core.py", line 591, in av.container.core.open
+    return InputContainer(
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 353, in av.container.core.Container.__cinit__
+    self.err_check(res)
+    ^^^^^^^^^^^
+  File "av/container/core.py", line 378, in av.container.core.Container.err_check
+    return err_check(value, filename=self.name)
+    ^^^^^^^^^^^
+  File "av/error.py", line 354, in av.error.err_check
+    raise cls(code, message, filename, log)
+    ^^^^^^^^^^^
+av.error.InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-12 11:22:17,585 ERROR worker: Ошибка подпроцесса обработки #15: InvalidDataError: [Errno 1094995529] Invalid data found when processing input: '/mnt/c/Users/Grodon/Videos/2026-12-09_13-03-03_Conference_.mp4'
+2026-12-12 11:22:17,630 INFO monitoring: METRICS event=subprocess_reported_error mem=1269.0/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=53C power=7.99W rss=34.7MB load=0.67
+2026-12-12 11:22:17,797 INFO monitoring: METRICS event=meeting_failed mem=1047.9/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=53C power=7.78W rss=34.7MB load=0.67
+2026-12-12 11:22:17,805 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:17,880 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1064.0/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=53C power=8.09W rss=34.7MB load=0.67
+2026-12-12 11:22:17,891 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:17,969 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1072.2/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=53C power=7.98W rss=34.7MB load=0.67
+2026-12-12 11:22:17,981 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:18,065 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1074.1/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=54C power=8.02W rss=34.7MB load=0.67
+2026-12-12 11:22:18,087 INFO worker: Диаризация #4 2026-12-01_11-29-22_Conference_Комната для конференций.mp4
+2026-12-12 11:22:18,169 INFO monitoring: METRICS event=meeting_claimed mem=1073.8/7863.7MB swap=0.0MB gpu=181MB/6144MB util=6% temp=54C power=8.14W rss=34.7MB load=0.67
+2026-12-12 11:22:26,510 INFO monitoring: METRICS event=diarize_device_resolved mem=1827.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=54C power=7.38W rss=731.7MB load=0.7
+2026-12-12 11:22:26,510 INFO secretary.pipeline: diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=cuda
+2026-12-12 11:22:27,393 INFO speechbrain.utils.quirks: Applied quirks (see `speechbrain.utils.quirks`): [disable_jit_profiling, allow_tf32]
+2026-12-12 11:22:27,393 INFO speechbrain.utils.quirks: Excluded quirks specified by the `SB_DISABLE_QUIRKS` environment (comma-separated list): []
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:22:29,035 INFO secretary.pipeline: diarize: pipeline загружен за 2.5s
+2026-12-12 11:22:29,224 WARNING secretary.pipeline: Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-12 11:22:29,274 INFO monitoring: METRICS event=diarize_cuda_enabled mem=2020.7/7863.7MB swap=0.0MB gpu=252MB/6144MB util=5% temp=55C power=17.56W rss=978.8MB load=0.64
+2026-12-12 11:22:29,274 INFO secretary.pipeline: diarize: перенос pipeline на CUDA...
+2026-12-12 11:22:29,400 INFO secretary.pipeline: diarize: pipeline на CUDA
+Ошибка диаризации встречи #4
+Traceback (most recent call last):
+  File "/home/grodon/ai-secretary/secretary/pipeline.py", line 1631, in diarize_meeting
+    raise RuntimeError(str(err or "diarization worker failed"))
+RuntimeError: NameError: name 'time' is not defined
+2026-12-12 11:22:29,726 ERROR worker: Ошибка подпроцесса обработки #4: RuntimeError: NameError: name 'time' is not defined
+2026-12-12 11:22:29,776 INFO monitoring: METRICS event=subprocess_reported_error mem=1327.9/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.18W rss=34.7MB load=0.64
+2026-12-12 11:22:30,005 INFO monitoring: METRICS event=meeting_failed mem=1108.7/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.25W rss=34.7MB load=0.64
+2026-12-12 11:22:30,015 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:30,087 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1135.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.29W rss=34.7MB load=0.64
+2026-12-12 11:22:30,324 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:30,392 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1112.6/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.26W rss=34.8MB load=0.64
+2026-12-12 11:22:30,402 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:22:30,474 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1103.7/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.3W rss=34.8MB load=0.64
+2026-12-12 11:22:30,538 INFO worker: Пересобираю конспект #4
+2026-12-12 11:22:30,615 INFO monitoring: METRICS event=meeting_claimed mem=1130.7/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=56C power=23.24W rss=34.8MB load=0.64
+2026-12-12 11:22:30,935 INFO monitoring: METRICS event=resummary_start mem=1131.6/7863.7MB swap=0.0MB gpu=181MB/6144MB util=1% temp=56C power=23.19W rss=34.8MB load=0.64
+2026-12-12 11:22:34,264 INFO monitoring: METRICS event=heartbeat mem=1293.4/7863.7MB swap=0.0MB gpu=252MB/6144MB util=2% temp=56C power=23.43W rss=35.0MB load=0.67
+2026-12-12 11:23:36,202 INFO monitoring: METRICS event=heartbeat mem=1518.5/7863.7MB swap=0.0MB gpu=4088MB/6144MB util=96% temp=63C power=47.15W rss=35.1MB load=2.14
+2026-12-12 11:24:04,246 INFO monitoring: METRICS event=heartbeat mem=1497.1/7863.7MB swap=0.0MB gpu=4088MB/6144MB util=100% temp=69C power=48.31W rss=35.1MB load=2.3
+2026-12-12 11:24:32,578 INFO monitoring: METRICS event=heartbeat mem=1498.3/7863.7MB swap=0.0MB gpu=4088MB/6144MB util=36% temp=65C power=32.65W rss=35.1MB load=3.15
+2026-12-12 11:24:51,340 INFO monitoring: METRICS event=resummary_done mem=963.8/7863.7MB swap=0.0MB gpu=181MB/6144MB util=1% temp=64C power=22.15W rss=35.4MB load=3.34
+2026-12-12 11:24:51,340 INFO secretary.pipeline: Конспект пересобран для встречи #4
+2026-12-12 11:24:52,556 INFO monitoring: METRICS event=meeting_done mem=1117.2/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=62C power=11.66W rss=35.4MB load=3.31
+2026-12-12 11:24:52,569 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:24:52,678 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1140.5/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=62C power=12.47W rss=35.4MB load=3.31
+2026-12-12 11:24:52,691 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:24:52,786 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=994.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=62C power=12.18W rss=35.4MB load=3.31
+2026-12-12 11:24:54,228 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:24:54,341 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1041.3/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=64C power=24.58W rss=35.4MB load=3.31
+2026-12-12 11:24:54,357 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:24:54,478 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1066.8/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=64C power=24.58W rss=35.4MB load=3.31
+2026-12-12 11:24:54,497 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:24:54,602 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1068.7/7863.7MB swap=0.0MB gpu=181MB/6144MB util=3% temp=64C power=24.56W rss=35.4MB load=3.31
+2026-12-12 11:24:55,116 INFO worker: Обработано задач: 3
+=== restart test #4 fixed 2026-12-12T11:25:47+03:00 ===
+2026-12-12 11:25:51,140 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:25:51,228 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=990.7/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=57C power=7.17W rss=34.4MB load=1.5
+2026-12-12 11:26:01,602 INFO monitoring: METRICS event=heartbeat mem=963.2/7863.7MB swap=0.0MB gpu=181MB/6144MB util=5% temp=57C power=6.94W rss=36.7MB load=1.42
+2026-12-12 11:26:20,915 INFO worker: Новых файлов: 0
+2026-12-12 11:26:20,925 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:26:21,042 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=959.5/7863.7MB swap=0.0MB gpu=320MB/6144MB util=22% temp=57C power=8.19W rss=34.8MB load=1.45
+2026-12-12 11:26:21,064 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:26:21,209 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=958.4/7863.7MB swap=0.0MB gpu=338MB/6144MB util=22% temp=57C power=10.82W rss=34.8MB load=1.45
+2026-12-12 11:26:21,234 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:26:21,325 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=956.1/7863.7MB swap=0.0MB gpu=338MB/6144MB util=26% temp=57C power=11.04W rss=34.8MB load=1.45
+2026-12-12 11:26:21,457 INFO worker: Диаризация #4 2026-12-01_11-29-22_Conference_Комната для конференций.mp4
+2026-12-12 11:26:21,555 INFO monitoring: METRICS event=meeting_claimed mem=957.4/7863.7MB swap=0.0MB gpu=328MB/6144MB util=26% temp=57C power=8.38W rss=34.8MB load=1.45
+2026-12-12 11:26:33,750 INFO monitoring: METRICS event=heartbeat mem=1620.3/7863.7MB swap=0.0MB gpu=328MB/6144MB util=16% temp=57C power=9.42W rss=35.1MB load=1.59
+2026-12-12 11:26:46,137 INFO monitoring: METRICS event=diarize_device_resolved mem=1764.1/7863.7MB swap=0.0MB gpu=328MB/6144MB util=17% temp=58C power=11.44W rss=731.9MB load=1.5
+2026-12-12 11:26:46,138 INFO secretary.pipeline: diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=cuda
+2026-12-12 11:26:47,005 INFO speechbrain.utils.quirks: Applied quirks (see `speechbrain.utils.quirks`): [disable_jit_profiling, allow_tf32]
+2026-12-12 11:26:47,005 INFO speechbrain.utils.quirks: Excluded quirks specified by the `SB_DISABLE_QUIRKS` environment (comma-separated list): []
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:26:49,263 INFO secretary.pipeline: diarize: pipeline загружен за 3.1s
+2026-12-12 11:26:49,792 WARNING secretary.pipeline: Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-12 11:26:49,892 INFO monitoring: METRICS event=diarize_cuda_enabled mem=1956.2/7863.7MB swap=0.0MB gpu=400MB/6144MB util=16% temp=59C power=23.84W rss=979.1MB load=1.46
+2026-12-12 11:26:49,892 INFO secretary.pipeline: diarize: перенос pipeline на CUDA...
+2026-12-12 11:26:50,020 INFO secretary.pipeline: diarize: pipeline на CUDA
+2026-12-12 11:26:50,042 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:26:50,127 INFO monitoring: METRICS event=diarize_inference_start mem=1965.3/7863.7MB swap=0.0MB gpu=513MB/6144MB util=16% temp=59C power=24.24W rss=988.8MB load=1.46
+2026-12-12 11:27:05,138 INFO monitoring: METRICS event=heartbeat mem=2341.4/7863.7MB swap=0.0MB gpu=1447MB/6144MB util=24% temp=58C power=9.24W rss=35.1MB load=1.36
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-12 11:27:11,184 INFO secretary.pipeline: diarize: inference завершён за 21.1s
+2026-12-12 11:27:11,259 INFO monitoring: METRICS event=diarize_inference_done mem=2429.3/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=62C power=24.15W rss=1556.3MB load=1.33
+2026-12-12 11:27:11,259 INFO secretary.pipeline: diarize: извлечено реплик=8
+2026-12-12 11:27:11,264 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:11,309 INFO monitoring: METRICS event=diarize_inference_start mem=2438.1/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=62C power=23.43W rss=1556.3MB load=1.33
+2026-12-12 11:27:16,630 INFO secretary.pipeline: diarize: inference завершён за 5.3s
+2026-12-12 11:27:16,684 INFO monitoring: METRICS event=diarize_inference_done mem=2425.8/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=94% temp=64C power=39.64W rss=1544.8MB load=1.46
+2026-12-12 11:27:16,684 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:27:16,687 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:16,733 INFO monitoring: METRICS event=diarize_inference_start mem=2436.3/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=89% temp=64C power=23.4W rss=1544.8MB load=1.46
+2026-12-12 11:27:22,033 INFO secretary.pipeline: diarize: inference завершён за 5.3s
+2026-12-12 11:27:22,085 INFO monitoring: METRICS event=diarize_inference_done mem=2437.2/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=64C power=34.66W rss=1544.8MB load=1.61
+2026-12-12 11:27:22,085 INFO secretary.pipeline: diarize: извлечено реплик=3
+2026-12-12 11:27:22,089 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:22,144 INFO monitoring: METRICS event=diarize_inference_start mem=2463.8/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=64C power=34.66W rss=1550.2MB load=1.61
+2026-12-12 11:27:27,526 INFO secretary.pipeline: diarize: inference завершён за 5.4s
+2026-12-12 11:27:27,699 INFO monitoring: METRICS event=diarize_inference_done mem=2497.2/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=64C power=23.58W rss=1605.8MB load=1.56
+2026-12-12 11:27:27,699 INFO secretary.pipeline: diarize: извлечено реплик=6
+2026-12-12 11:27:27,703 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:27,757 INFO monitoring: METRICS event=diarize_inference_start mem=2488.0/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=64C power=23.58W rss=1605.8MB load=1.56
+2026-12-12 11:27:31,688 INFO monitoring: METRICS event=heartbeat mem=2520.0/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=94% temp=67C power=44.47W rss=35.2MB load=1.56
+2026-12-12 11:27:33,012 INFO secretary.pipeline: diarize: inference завершён за 5.3s
+2026-12-12 11:27:33,055 INFO monitoring: METRICS event=diarize_inference_done mem=2469.6/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=66C power=37.8W rss=1567.6MB load=1.52
+2026-12-12 11:27:33,055 INFO secretary.pipeline: diarize: извлечено реплик=13
+2026-12-12 11:27:33,062 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:33,116 INFO monitoring: METRICS event=diarize_inference_start mem=2466.7/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=95% temp=66C power=37.8W rss=1567.6MB load=1.52
+2026-12-12 11:27:38,501 INFO secretary.pipeline: diarize: inference завершён за 5.4s
+2026-12-12 11:27:38,570 INFO monitoring: METRICS event=diarize_inference_done mem=2462.5/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=66C power=29.0W rss=1556.6MB load=1.64
+2026-12-12 11:27:38,570 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:27:38,574 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:38,620 INFO monitoring: METRICS event=diarize_inference_start mem=2472.0/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=66C power=29.0W rss=1556.6MB load=1.64
+2026-12-12 11:27:43,917 INFO secretary.pipeline: diarize: inference завершён за 5.3s
+2026-12-12 11:27:43,968 INFO monitoring: METRICS event=diarize_inference_done mem=2451.6/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=67C power=40.52W rss=1545.1MB load=1.58
+2026-12-12 11:27:43,968 INFO secretary.pipeline: diarize: извлечено реплик=46
+2026-12-12 11:27:43,977 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:44,058 INFO monitoring: METRICS event=diarize_inference_start mem=2450.0/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=67C power=23.93W rss=1545.1MB load=1.58
+2026-12-12 11:27:49,413 INFO secretary.pipeline: diarize: inference завершён за 5.4s
+2026-12-12 11:27:49,464 INFO monitoring: METRICS event=diarize_inference_done mem=2465.7/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=68C power=36.96W rss=1545.1MB load=1.54
+2026-12-12 11:27:49,465 INFO secretary.pipeline: diarize: извлечено реплик=27
+2026-12-12 11:27:49,471 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:49,557 INFO monitoring: METRICS event=diarize_inference_start mem=2450.2/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=68C power=23.94W rss=1545.1MB load=1.54
+2026-12-12 11:27:55,120 INFO secretary.pipeline: diarize: inference завершён за 5.6s
+2026-12-12 11:27:55,265 INFO monitoring: METRICS event=diarize_inference_done mem=2425.6/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=94% temp=67C power=29.58W rss=1545.2MB load=1.65
+2026-12-12 11:27:55,265 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:27:55,271 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:27:55,316 INFO monitoring: METRICS event=diarize_inference_start mem=2433.1/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=94% temp=67C power=23.99W rss=1545.2MB load=1.65
+2026-12-12 11:28:00,656 INFO secretary.pipeline: diarize: inference завершён за 5.3s
+2026-12-12 11:28:00,704 INFO monitoring: METRICS event=diarize_inference_done mem=2436.3/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=68C power=31.88W rss=1545.2MB load=1.6
+2026-12-12 11:28:00,704 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:28:00,708 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:28:00,760 INFO monitoring: METRICS event=diarize_inference_start mem=2435.7/7863.7MB swap=0.0MB gpu=3402MB/6144MB util=97% temp=68C power=31.88W rss=1545.2MB load=1.6
+2026-12-12 11:28:04,969 INFO monitoring: METRICS event=heartbeat mem=2486.4/7863.7MB swap=0.0MB gpu=3410MB/6144MB util=91% temp=70C power=42.22W rss=35.2MB load=1.55
+2026-12-12 11:28:06,706 INFO secretary.pipeline: diarize: inference завершён за 5.9s
+2026-12-12 11:28:06,759 INFO monitoring: METRICS event=diarize_inference_done mem=2425.7/7863.7MB swap=0.0MB gpu=3410MB/6144MB util=97% temp=69C power=32.86W rss=1545.2MB load=1.55
+2026-12-12 11:28:06,759 INFO secretary.pipeline: diarize: извлечено реплик=25
+2026-12-12 11:28:06,767 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:28:06,821 INFO monitoring: METRICS event=diarize_inference_start mem=2413.8/7863.7MB swap=0.0MB gpu=3410MB/6144MB util=97% temp=69C power=32.86W rss=1545.2MB load=1.55
+2026-12-12 11:28:12,906 INFO secretary.pipeline: diarize: inference завершён за 6.1s
+2026-12-12 11:28:12,989 INFO monitoring: METRICS event=diarize_inference_done mem=2430.1/7863.7MB swap=0.0MB gpu=3419MB/6144MB util=96% temp=69C power=24.92W rss=1545.2MB load=1.62
+2026-12-12 11:28:12,989 INFO secretary.pipeline: diarize: извлечено реплик=29
+2026-12-12 11:28:12,998 INFO secretary.pipeline: diarize: старт inference (73.9s аудио, device=cuda)
+2026-12-12 11:28:13,082 INFO monitoring: METRICS event=diarize_inference_start mem=2448.2/7863.7MB swap=0.0MB gpu=3419MB/6144MB util=81% temp=69C power=24.19W rss=1549.6MB load=1.62
+2026-12-12 11:28:17,833 INFO secretary.pipeline: diarize: inference завершён за 4.8s
+2026-12-12 11:28:17,879 INFO monitoring: METRICS event=diarize_inference_done mem=2422.5/7863.7MB swap=0.0MB gpu=3421MB/6144MB util=96% temp=70C power=38.25W rss=1545.2MB load=1.57
+2026-12-12 11:28:17,879 INFO secretary.pipeline: diarize: извлечено реплик=20
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:28:33,035 INFO monitoring: METRICS event=heartbeat mem=1654.6/7863.7MB swap=0.0MB gpu=346MB/6144MB util=28% temp=64C power=9.31W rss=35.2MB load=1.98
+2026-12-12 11:29:03,241 INFO monitoring: METRICS event=heartbeat mem=1844.0/7863.7MB swap=0.0MB gpu=346MB/6144MB util=20% temp=62C power=8.64W rss=35.2MB load=2.4
+2026-12-12 11:29:34,908 INFO monitoring: METRICS event=heartbeat mem=1823.5/7863.7MB swap=0.0MB gpu=361MB/6144MB util=37% temp=61C power=11.72W rss=35.3MB load=2.79
+2026-12-12 11:30:00,473 INFO monitoring: METRICS event=heartbeat mem=1817.1/7863.7MB swap=0.0MB gpu=329MB/6144MB util=6% temp=60C power=7.38W rss=35.3MB load=3.2
+2026-12-12 11:30:05,661 INFO monitoring: METRICS event=heartbeat mem=1880.2/7863.7MB swap=0.0MB gpu=329MB/6144MB util=18% temp=60C power=7.17W rss=35.3MB load=3.18
+2026-12-12 11:31:01,673 INFO monitoring: METRICS event=heartbeat mem=1780.2/7863.7MB swap=0.0MB gpu=330MB/6144MB util=8% temp=57C power=7.57W rss=35.3MB load=2.47
+2026-12-12 11:31:37,890 INFO monitoring: METRICS event=meeting_done mem=1001.0/7863.7MB swap=0.0MB gpu=329MB/6144MB util=16% temp=56C power=8.02W rss=35.3MB load=2.49
+2026-12-12 11:31:37,900 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:31:38,131 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1019.3/7863.7MB swap=0.0MB gpu=329MB/6144MB util=16% temp=56C power=8.95W rss=35.3MB load=2.49
+2026-12-12 11:31:47,489 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:31:47,562 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1025.4/7863.7MB swap=0.0MB gpu=328MB/6144MB util=15% temp=56C power=6.09W rss=35.3MB load=2.5
+2026-12-12 11:31:47,573 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:31:47,644 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1028.0/7863.7MB swap=0.0MB gpu=328MB/6144MB util=15% temp=56C power=6.82W rss=35.3MB load=2.5
+2026-12-12 11:31:49,261 INFO worker: Пересобираю конспект #4
+2026-12-12 11:31:49,339 INFO monitoring: METRICS event=meeting_claimed mem=1040.9/7863.7MB swap=0.0MB gpu=328MB/6144MB util=12% temp=56C power=7.93W rss=35.3MB load=2.5
+2026-12-12 11:31:56,720 INFO monitoring: METRICS event=resummary_start mem=1005.8/7863.7MB swap=0.0MB gpu=328MB/6144MB util=17% temp=56C power=8.89W rss=35.3MB load=2.54
+2026-12-12 11:31:56,894 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-12 11:32:04,428 INFO monitoring: METRICS event=heartbeat mem=1299.0/7863.7MB swap=0.0MB gpu=396MB/6144MB util=3% temp=58C power=23.49W rss=35.5MB load=2.45
+2026-12-12 11:32:34,900 INFO monitoring: METRICS event=heartbeat mem=1496.7/7863.7MB swap=0.4MB gpu=4236MB/6144MB util=100% temp=60C power=26.0W rss=35.5MB load=2.34
+2026-12-12 11:33:00,816 INFO monitoring: METRICS event=heartbeat mem=1496.8/7863.7MB swap=0.6MB gpu=4240MB/6144MB util=100% temp=62C power=25.9W rss=35.5MB load=1.88
+2026-12-12 11:33:06,016 INFO monitoring: METRICS event=heartbeat mem=1503.1/7863.7MB swap=0.9MB gpu=4241MB/6144MB util=100% temp=62C power=26.17W rss=35.6MB load=1.81
+2026-12-12 11:33:32,026 INFO monitoring: METRICS event=heartbeat mem=1506.1/7863.7MB swap=0.9MB gpu=4241MB/6144MB util=100% temp=63C power=26.43W rss=35.6MB load=1.53
+2026-12-12 11:34:03,664 INFO monitoring: METRICS event=heartbeat mem=1533.2/7863.7MB swap=0.9MB gpu=4241MB/6144MB util=90% temp=64C power=26.22W rss=35.6MB load=1.41
+2026-12-12 11:34:31,299 INFO monitoring: METRICS event=heartbeat mem=1554.1/7863.7MB swap=1.6MB gpu=4241MB/6144MB util=43% temp=66C power=30.72W rss=35.6MB load=2.27
+2026-12-12 11:34:58,264 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-12 11:35:06,367 INFO monitoring: METRICS event=heartbeat mem=1730.7/7863.7MB swap=1.6MB gpu=4241MB/6144MB util=100% temp=66C power=26.7W rss=35.6MB load=3.06
+2026-12-12 11:35:32,680 INFO monitoring: METRICS event=heartbeat mem=1718.4/7863.7MB swap=1.6MB gpu=4241MB/6144MB util=34% temp=67C power=28.36W rss=35.6MB load=3.62
+2026-12-12 11:36:03,785 INFO monitoring: METRICS event=heartbeat mem=1755.0/7863.7MB swap=1.6MB gpu=4243MB/6144MB util=33% temp=68C power=29.44W rss=35.6MB load=3.1
+2026-12-12 11:36:34,336 INFO monitoring: METRICS event=heartbeat mem=1765.5/7863.7MB swap=1.6MB gpu=4243MB/6144MB util=35% temp=68C power=29.9W rss=35.6MB load=3.45
+2026-12-12 11:37:06,476 INFO monitoring: METRICS event=heartbeat mem=1019.6/7863.7MB swap=1.9MB gpu=?MB/?MB util=?% temp=?C power=?W rss=35.6MB load=4.02
+2026-12-12 11:37:26,908 INFO monitoring: METRICS event=resummary_done mem=1034.4/7863.7MB swap=1.9MB gpu=334MB/6144MB util=6% temp=60C power=7.17W rss=35.8MB load=3.74
+2026-12-12 11:37:26,908 INFO secretary.pipeline: Конспект пересобран для встречи #4
+2026-12-12 11:37:35,537 INFO monitoring: METRICS event=meeting_done mem=1017.6/7863.7MB swap=1.9MB gpu=334MB/6144MB util=5% temp=59C power=7.12W rss=35.8MB load=3.48
+2026-12-12 11:37:35,546 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:37:35,645 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1034.9/7863.7MB swap=1.9MB gpu=334MB/6144MB util=5% temp=59C power=8.22W rss=35.8MB load=3.48
+2026-12-12 11:37:36,000 INFO monitoring: METRICS event=heartbeat mem=1034.8/7863.7MB swap=1.9MB gpu=334MB/6144MB util=5% temp=59C power=8.18W rss=35.8MB load=3.48
+2026-12-12 11:37:36,034 INFO worker: Пересобираю конспект #4
+2026-12-12 11:37:36,109 INFO monitoring: METRICS event=meeting_claimed mem=1039.9/7863.7MB swap=1.9MB gpu=334MB/6144MB util=5% temp=59C power=7.92W rss=35.8MB load=3.48
+2026-12-12 11:37:36,506 INFO monitoring: METRICS event=resummary_start mem=1011.4/7863.7MB swap=1.9MB gpu=334MB/6144MB util=5% temp=59C power=7.72W rss=35.8MB load=3.48
+2026-12-12 11:37:36,524 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-12 11:38:03,816 INFO monitoring: METRICS event=heartbeat mem=1533.2/7863.7MB swap=2.7MB gpu=4241MB/6144MB util=100% temp=64C power=26.61W rss=35.8MB load=3.14
+2026-12-12 11:38:31,682 INFO monitoring: METRICS event=heartbeat mem=1530.0/7863.7MB swap=2.7MB gpu=4241MB/6144MB util=96% temp=65C power=26.08W rss=35.8MB load=2.74
+2026-12-12 11:39:35,081 INFO monitoring: METRICS event=heartbeat mem=1535.3/7863.7MB swap=2.7MB gpu=4242MB/6144MB util=40% temp=67C power=30.78W rss=35.8MB load=3.24
+2026-12-12 11:40:00,164 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-12 11:41:02,343 INFO monitoring: METRICS event=heartbeat mem=1764.0/7863.7MB swap=2.7MB gpu=4242MB/6144MB util=37% temp=68C power=29.56W rss=35.8MB load=3.83
+2026-12-12 11:41:32,638 INFO monitoring: METRICS event=heartbeat mem=1750.0/7863.7MB swap=2.7MB gpu=4242MB/6144MB util=37% temp=69C power=31.31W rss=35.8MB load=4.23
+2026-12-12 11:42:02,843 INFO monitoring: METRICS event=heartbeat mem=995.5/7863.7MB swap=2.7MB gpu=334MB/6144MB util=3% temp=63C power=7.21W rss=35.8MB load=4.74
+2026-12-12 11:42:02,855 INFO monitoring: METRICS event=resummary_done mem=1042.9/7863.7MB swap=2.7MB gpu=334MB/6144MB util=3% temp=63C power=8.43W rss=35.8MB load=4.68
+2026-12-12 11:42:02,855 INFO secretary.pipeline: Конспект пересобран для встречи #4
+2026-12-12 11:42:03,393 INFO monitoring: METRICS event=meeting_done mem=1042.6/7863.7MB swap=2.7MB gpu=334MB/6144MB util=5% temp=63C power=7.29W rss=35.8MB load=4.68
+2026-12-12 11:42:03,403 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:42:03,479 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1019.5/7863.7MB swap=2.7MB gpu=334MB/6144MB util=5% temp=63C power=7.93W rss=35.8MB load=4.68
+2026-12-12 11:42:03,493 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:42:03,577 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1022.0/7863.7MB swap=2.7MB gpu=334MB/6144MB util=5% temp=63C power=7.5W rss=35.8MB load=4.68
+2026-12-12 11:42:03,672 INFO worker: Диаризация #9 2026-12-08_10-31-54_Conference_Аварийная РТК Ключ.mp4
+2026-12-12 11:42:03,753 INFO monitoring: METRICS event=meeting_claimed mem=1021.8/7863.7MB swap=2.7MB gpu=334MB/6144MB util=5% temp=63C power=7.82W rss=35.8MB load=4.68
+2026-12-12 11:42:25,333 INFO monitoring: METRICS event=diarize_device_resolved mem=2076.5/7863.7MB swap=2.7MB gpu=334MB/6144MB util=5% temp=61C power=7.64W rss=852.2MB load=3.64
+2026-12-12 11:42:25,334 INFO secretary.pipeline: diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=cuda
+2026-12-12 11:42:26,177 INFO speechbrain.utils.quirks: Applied quirks (see `speechbrain.utils.quirks`): [allow_tf32, disable_jit_profiling]
+2026-12-12 11:42:26,177 INFO speechbrain.utils.quirks: Excluded quirks specified by the `SB_DISABLE_QUIRKS` environment (comma-separated list): []
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:42:27,377 INFO secretary.pipeline: diarize: pipeline загружен за 2.0s
+2026-12-12 11:42:28,676 WARNING secretary.pipeline: Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-12 11:42:28,722 INFO monitoring: METRICS event=diarize_cuda_enabled mem=2270.6/7863.7MB swap=2.7MB gpu=406MB/6144MB util=5% temp=63C power=24.11W rss=1099.4MB load=3.42
+2026-12-12 11:42:28,722 INFO secretary.pipeline: diarize: перенос pipeline на CUDA...
+2026-12-12 11:42:28,906 INFO secretary.pipeline: diarize: pipeline на CUDA
+2026-12-12 11:42:28,931 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:42:28,974 INFO monitoring: METRICS event=diarize_inference_start mem=2289.5/7863.7MB swap=2.7MB gpu=468MB/6144MB util=5% temp=63C power=24.35W rss=1109.0MB load=3.42
+2026-12-12 11:42:32,694 INFO monitoring: METRICS event=heartbeat mem=2352.5/7863.7MB swap=2.8MB gpu=674MB/6144MB util=1% temp=63C power=24.17W rss=35.8MB load=3.42
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-12 11:43:03,917 INFO secretary.pipeline: diarize: inference завершён за 34.9s
+2026-12-12 11:43:04,112 INFO monitoring: METRICS event=diarize_inference_done mem=2699.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=5% temp=60C power=6.96W rss=1678.9MB load=3.11
+2026-12-12 11:43:04,112 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:43:04,117 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:04,366 INFO monitoring: METRICS event=diarize_inference_start mem=2722.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=5% temp=60C power=7.23W rss=1678.9MB load=3.11
+2026-12-12 11:43:04,755 INFO monitoring: METRICS event=heartbeat mem=2742.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=8% temp=60C power=16.85W rss=35.8MB load=3.11
+2026-12-12 11:43:09,812 INFO secretary.pipeline: diarize: inference завершён за 5.4s
+2026-12-12 11:43:16,654 INFO monitoring: METRICS event=diarize_inference_done mem=2718.3/7863.7MB swap=3.1MB gpu=?MB/?MB util=?% temp=?C power=?W rss=1666.2MB load=2.94
+2026-12-12 11:43:16,655 INFO secretary.pipeline: diarize: извлечено реплик=27
+2026-12-12 11:43:16,660 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:16,741 INFO monitoring: METRICS event=diarize_inference_start mem=2713.9/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=1% temp=61C power=7.55W rss=1666.2MB load=2.78
+2026-12-12 11:43:21,949 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:43:26,115 INFO monitoring: METRICS event=diarize_inference_done mem=2720.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=0% temp=63C power=21.9W rss=1666.2MB load=2.75
+2026-12-12 11:43:26,115 INFO secretary.pipeline: diarize: извлечено реплик=27
+2026-12-12 11:43:26,122 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:26,172 INFO monitoring: METRICS event=diarize_inference_start mem=2714.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=0% temp=63C power=21.9W rss=1666.2MB load=2.75
+2026-12-12 11:43:31,410 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:43:31,467 INFO monitoring: METRICS event=heartbeat mem=2706.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=92% temp=67C power=29.71W rss=35.8MB load=2.61
+2026-12-12 11:43:31,473 INFO monitoring: METRICS event=diarize_inference_done mem=2706.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=92% temp=67C power=29.71W rss=1666.3MB load=2.61
+2026-12-12 11:43:31,473 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:43:31,481 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:31,533 INFO monitoring: METRICS event=diarize_inference_start mem=2718.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=92% temp=67C power=29.71W rss=1666.3MB load=2.61
+2026-12-12 11:43:36,628 INFO secretary.pipeline: diarize: inference завершён за 5.1s
+2026-12-12 11:43:36,679 INFO monitoring: METRICS event=diarize_inference_done mem=2720.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=67C power=30.2W rss=1666.3MB load=2.48
+2026-12-12 11:43:36,679 INFO secretary.pipeline: diarize: извлечено реплик=23
+2026-12-12 11:43:36,683 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:36,737 INFO monitoring: METRICS event=diarize_inference_start mem=2724.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=67C power=30.2W rss=1666.3MB load=2.48
+2026-12-12 11:43:41,773 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:43:41,818 INFO monitoring: METRICS event=diarize_inference_done mem=2718.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=68C power=33.33W rss=1666.3MB load=2.36
+2026-12-12 11:43:41,818 INFO secretary.pipeline: diarize: извлечено реплик=23
+2026-12-12 11:43:41,822 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:41,872 INFO monitoring: METRICS event=diarize_inference_start mem=2721.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=68C power=33.33W rss=1666.3MB load=2.36
+2026-12-12 11:43:46,880 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:43:46,939 INFO monitoring: METRICS event=diarize_inference_done mem=2725.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=68C power=28.2W rss=1666.4MB load=2.25
+2026-12-12 11:43:46,939 INFO secretary.pipeline: diarize: извлечено реплик=29
+2026-12-12 11:43:46,943 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:46,987 INFO monitoring: METRICS event=diarize_inference_start mem=2727.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=68C power=28.2W rss=1666.4MB load=2.25
+2026-12-12 11:43:52,194 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:43:52,237 INFO monitoring: METRICS event=diarize_inference_done mem=2749.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=69C power=42.31W rss=1666.4MB load=2.15
+2026-12-12 11:43:52,237 INFO secretary.pipeline: diarize: извлечено реплик=38
+2026-12-12 11:43:52,241 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:52,286 INFO monitoring: METRICS event=diarize_inference_start mem=2740.9/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=69C power=25.67W rss=1666.4MB load=2.15
+2026-12-12 11:43:57,294 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:43:57,335 INFO monitoring: METRICS event=diarize_inference_done mem=2717.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=69C power=37.03W rss=1666.4MB load=2.06
+2026-12-12 11:43:57,335 INFO secretary.pipeline: diarize: извлечено реплик=32
+2026-12-12 11:43:57,339 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:43:57,485 INFO monitoring: METRICS event=diarize_inference_start mem=2720.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=69C power=23.92W rss=1669.1MB load=2.06
+2026-12-12 11:44:02,478 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:02,520 INFO monitoring: METRICS event=diarize_inference_done mem=2727.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=70C power=42.64W rss=1666.4MB load=1.97
+2026-12-12 11:44:02,521 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:44:02,524 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:02,561 INFO monitoring: METRICS event=diarize_inference_start mem=2743.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=70C power=30.03W rss=1666.4MB load=1.97
+2026-12-12 11:44:07,556 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:08,339 INFO monitoring: METRICS event=diarize_inference_done mem=2747.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=76% temp=68C power=23.79W rss=1666.5MB load=2.37
+2026-12-12 11:44:08,339 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:44:08,343 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:08,383 INFO monitoring: METRICS event=diarize_inference_start mem=2762.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=76% temp=68C power=23.81W rss=1666.5MB load=2.37
+2026-12-12 11:44:13,386 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:13,426 INFO monitoring: METRICS event=diarize_inference_done mem=2733.4/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=71C power=36.64W rss=1666.5MB load=2.34
+2026-12-12 11:44:13,427 INFO secretary.pipeline: diarize: извлечено реплик=19
+2026-12-12 11:44:13,451 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:13,510 INFO monitoring: METRICS event=diarize_inference_start mem=2759.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=71C power=24.11W rss=1671.8MB load=2.34
+2026-12-12 11:44:18,522 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:18,558 INFO monitoring: METRICS event=diarize_inference_done mem=2746.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=39.43W rss=1666.5MB load=2.23
+2026-12-12 11:44:18,558 INFO secretary.pipeline: diarize: извлечено реплик=16
+2026-12-12 11:44:18,563 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:18,603 INFO monitoring: METRICS event=diarize_inference_start mem=2752.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=39.43W rss=1666.5MB load=2.23
+2026-12-12 11:44:23,587 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:23,628 INFO monitoring: METRICS event=diarize_inference_done mem=2721.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=42.77W rss=1666.5MB load=2.21
+2026-12-12 11:44:23,628 INFO secretary.pipeline: diarize: извлечено реплик=21
+2026-12-12 11:44:23,632 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:23,673 INFO monitoring: METRICS event=diarize_inference_start mem=2745.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=27.4W rss=1666.5MB load=2.21
+2026-12-12 11:44:28,676 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:28,734 INFO monitoring: METRICS event=diarize_inference_done mem=2747.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=37.08W rss=1666.5MB load=2.11
+2026-12-12 11:44:28,734 INFO secretary.pipeline: diarize: извлечено реплик=24
+2026-12-12 11:44:28,738 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:28,787 INFO monitoring: METRICS event=diarize_inference_start mem=2738.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=72C power=24.15W rss=1666.5MB load=2.11
+2026-12-12 11:44:32,088 INFO monitoring: METRICS event=heartbeat mem=2800.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=94% temp=73C power=43.97W rss=35.8MB load=2.11
+2026-12-12 11:44:33,808 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:33,867 INFO monitoring: METRICS event=diarize_inference_done mem=2751.4/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=94% temp=72C power=36.16W rss=1666.5MB load=2.02
+2026-12-12 11:44:33,867 INFO secretary.pipeline: diarize: извлечено реплик=29
+2026-12-12 11:44:33,874 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:33,935 INFO monitoring: METRICS event=diarize_inference_start mem=2755.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=85% temp=72C power=24.34W rss=1666.5MB load=2.02
+2026-12-12 11:44:38,968 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:42,594 INFO monitoring: METRICS event=diarize_inference_done mem=2711.4/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=3% temp=69C power=22.7W rss=1666.5MB load=1.94
+2026-12-12 11:44:42,594 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:44:42,599 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:43,107 INFO monitoring: METRICS event=diarize_inference_start mem=2719.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=3% temp=69C power=22.7W rss=1671.8MB load=1.94
+2026-12-12 11:44:48,330 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:44:48,392 INFO monitoring: METRICS event=diarize_inference_done mem=2710.5/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=71C power=42.77W rss=1666.5MB load=2.02
+2026-12-12 11:44:48,392 INFO secretary.pipeline: diarize: извлечено реплик=14
+2026-12-12 11:44:48,395 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:48,443 INFO monitoring: METRICS event=diarize_inference_start mem=2729.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=71C power=27.49W rss=1666.5MB load=2.02
+2026-12-12 11:44:53,452 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:44:53,494 INFO monitoring: METRICS event=diarize_inference_done mem=2721.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=71C power=42.76W rss=1666.5MB load=1.94
+2026-12-12 11:44:53,494 INFO secretary.pipeline: diarize: извлечено реплик=26
+2026-12-12 11:44:53,499 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:53,553 INFO monitoring: METRICS event=diarize_inference_start mem=2724.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=71C power=26.38W rss=1666.5MB load=1.94
+2026-12-12 11:44:58,674 INFO secretary.pipeline: diarize: inference завершён за 5.1s
+2026-12-12 11:44:58,713 INFO monitoring: METRICS event=diarize_inference_done mem=2710.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=71C power=37.14W rss=1666.5MB load=1.86
+2026-12-12 11:44:58,713 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:44:58,717 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:44:58,771 INFO monitoring: METRICS event=diarize_inference_start mem=2726.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=71C power=24.25W rss=1666.5MB load=1.86
+2026-12-12 11:45:03,926 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:45:03,966 INFO monitoring: METRICS event=diarize_inference_done mem=2750.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=90% temp=72C power=40.37W rss=1666.5MB load=1.79
+2026-12-12 11:45:03,967 INFO secretary.pipeline: diarize: извлечено реплик=18
+2026-12-12 11:45:03,971 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:04,014 INFO monitoring: METRICS event=diarize_inference_start mem=2711.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=90% temp=72C power=24.48W rss=1666.5MB load=1.79
+2026-12-12 11:45:04,987 INFO monitoring: METRICS event=heartbeat mem=2770.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=81% temp=73C power=44.1W rss=35.8MB load=1.79
+2026-12-12 11:45:09,197 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:45:09,261 INFO monitoring: METRICS event=diarize_inference_done mem=2727.4/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=32.53W rss=1666.5MB load=1.73
+2026-12-12 11:45:09,261 INFO secretary.pipeline: diarize: извлечено реплик=15
+2026-12-12 11:45:09,267 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:09,340 INFO monitoring: METRICS event=diarize_inference_start mem=2742.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=24.47W rss=1666.5MB load=1.73
+2026-12-12 11:45:14,526 INFO secretary.pipeline: diarize: inference завершён за 5.2s
+2026-12-12 11:45:14,580 INFO monitoring: METRICS event=diarize_inference_done mem=2720.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=90% temp=72C power=31.8W rss=1666.5MB load=1.67
+2026-12-12 11:45:14,581 INFO secretary.pipeline: diarize: извлечено реплик=25
+2026-12-12 11:45:14,586 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:14,643 INFO monitoring: METRICS event=diarize_inference_start mem=2718.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=90% temp=72C power=31.8W rss=1666.5MB load=1.67
+2026-12-12 11:45:19,683 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:19,738 INFO monitoring: METRICS event=diarize_inference_done mem=2747.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=73C power=37.08W rss=1666.5MB load=1.62
+2026-12-12 11:45:19,738 INFO secretary.pipeline: diarize: извлечено реплик=28
+2026-12-12 11:45:19,744 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:19,794 INFO monitoring: METRICS event=diarize_inference_start mem=2741.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=97% temp=73C power=24.54W rss=1666.5MB load=1.62
+2026-12-12 11:45:24,823 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:24,872 INFO monitoring: METRICS event=diarize_inference_done mem=2744.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=73C power=41.82W rss=1666.5MB load=1.57
+2026-12-12 11:45:24,872 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:45:24,877 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:24,933 INFO monitoring: METRICS event=diarize_inference_start mem=2767.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=73C power=24.59W rss=1666.5MB load=1.57
+2026-12-12 11:45:29,951 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:30,000 INFO monitoring: METRICS event=diarize_inference_done mem=2761.9/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=40.57W rss=1666.5MB load=1.52
+2026-12-12 11:45:30,000 INFO secretary.pipeline: diarize: извлечено реплик=17
+2026-12-12 11:45:30,005 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:30,049 INFO monitoring: METRICS event=diarize_inference_start mem=2744.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=24.59W rss=1671.9MB load=1.52
+2026-12-12 11:45:32,825 INFO monitoring: METRICS event=heartbeat mem=2768.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=94% temp=74C power=44.25W rss=35.8MB load=1.52
+2026-12-12 11:45:35,066 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:35,114 INFO monitoring: METRICS event=diarize_inference_done mem=2726.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=37.05W rss=1667.1MB load=1.56
+2026-12-12 11:45:35,114 INFO secretary.pipeline: diarize: извлечено реплик=27
+2026-12-12 11:45:35,117 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:35,158 INFO monitoring: METRICS event=diarize_inference_start mem=2734.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=37.05W rss=1667.1MB load=1.56
+2026-12-12 11:45:40,155 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:40,201 INFO monitoring: METRICS event=diarize_inference_done mem=2737.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=43.28W rss=1666.5MB load=1.51
+2026-12-12 11:45:40,201 INFO secretary.pipeline: diarize: извлечено реплик=18
+2026-12-12 11:45:40,205 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:40,249 INFO monitoring: METRICS event=diarize_inference_start mem=2745.5/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=30.27W rss=1666.5MB load=1.51
+2026-12-12 11:45:45,240 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:45,285 INFO monitoring: METRICS event=diarize_inference_done mem=2731.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=73C power=39.17W rss=1668.4MB load=1.47
+2026-12-12 11:45:45,285 INFO secretary.pipeline: diarize: извлечено реплик=24
+2026-12-12 11:45:45,290 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:45,339 INFO monitoring: METRICS event=diarize_inference_start mem=2744.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=88% temp=73C power=39.17W rss=1673.7MB load=1.47
+2026-12-12 11:45:50,334 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:50,378 INFO monitoring: METRICS event=diarize_inference_done mem=2789.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=94% temp=73C power=32.71W rss=1728.7MB load=1.43
+2026-12-12 11:45:50,378 INFO secretary.pipeline: diarize: извлечено реплик=20
+2026-12-12 11:45:50,382 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:50,430 INFO monitoring: METRICS event=diarize_inference_start mem=2799.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=94% temp=73C power=32.71W rss=1728.7MB load=1.43
+2026-12-12 11:45:55,426 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:45:55,475 INFO monitoring: METRICS event=diarize_inference_done mem=2744.0/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=98% temp=73C power=43.22W rss=1686.1MB load=1.4
+2026-12-12 11:45:55,475 INFO secretary.pipeline: diarize: извлечено реплик=18
+2026-12-12 11:45:55,479 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:45:55,525 INFO monitoring: METRICS event=diarize_inference_start mem=2765.2/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=98% temp=73C power=26.19W rss=1686.1MB load=1.4
+2026-12-12 11:46:00,520 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:46:00,567 INFO monitoring: METRICS event=diarize_inference_done mem=2726.7/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=73C power=35.89W rss=1666.6MB load=1.37
+2026-12-12 11:46:00,567 INFO secretary.pipeline: diarize: извлечено реплик=11
+2026-12-12 11:46:00,571 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:46:00,616 INFO monitoring: METRICS event=diarize_inference_start mem=2726.5/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=96% temp=73C power=35.89W rss=1666.6MB load=1.37
+2026-12-12 11:46:03,782 INFO monitoring: METRICS event=heartbeat mem=2772.5/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=75C power=45.58W rss=35.8MB load=1.34
+2026-12-12 11:46:05,628 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:46:05,676 INFO monitoring: METRICS event=diarize_inference_done mem=2742.3/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=74C power=33.18W rss=1666.6MB load=1.34
+2026-12-12 11:46:05,676 INFO secretary.pipeline: diarize: извлечено реплик=24
+2026-12-12 11:46:05,681 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:46:05,719 INFO monitoring: METRICS event=diarize_inference_start mem=2727.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=74C power=33.18W rss=1669.2MB load=1.34
+2026-12-12 11:46:10,721 INFO secretary.pipeline: diarize: inference завершён за 5.0s
+2026-12-12 11:46:10,769 INFO monitoring: METRICS event=diarize_inference_done mem=2736.6/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=74C power=43.31W rss=1666.6MB load=1.31
+2026-12-12 11:46:10,769 INFO secretary.pipeline: diarize: извлечено реплик=15
+2026-12-12 11:46:10,772 INFO secretary.pipeline: diarize: старт inference (59.6s аудио, device=cuda)
+2026-12-12 11:46:10,818 INFO monitoring: METRICS event=diarize_inference_start mem=2738.1/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=74C power=26.68W rss=1666.6MB load=1.31
+2026-12-12 11:46:14,004 INFO secretary.pipeline: diarize: inference завершён за 3.2s
+2026-12-12 11:46:14,051 INFO monitoring: METRICS event=diarize_inference_done mem=2741.8/7863.7MB swap=3.1MB gpu=3408MB/6144MB util=95% temp=74C power=39.57W rss=1666.6MB load=1.29
+2026-12-12 11:46:14,051 INFO secretary.pipeline: diarize: извлечено реплик=9
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:46:34,421 INFO monitoring: METRICS event=heartbeat mem=1788.8/7863.7MB swap=3.1MB gpu=345MB/6144MB util=6% temp=66C power=7.52W rss=35.8MB load=1.87
+2026-12-12 11:47:05,142 INFO monitoring: METRICS event=heartbeat mem=1836.1/7863.7MB swap=3.1MB gpu=345MB/6144MB util=5% temp=63C power=7.61W rss=35.8MB load=2.71
+2026-12-12 11:47:30,622 INFO monitoring: METRICS event=heartbeat mem=1927.2/7863.7MB swap=3.1MB gpu=345MB/6144MB util=6% temp=62C power=7.28W rss=35.8MB load=3.15
+2026-12-12 11:47:35,729 INFO monitoring: METRICS event=heartbeat mem=1984.0/7863.7MB swap=3.1MB gpu=345MB/6144MB util=6% temp=62C power=7.31W rss=35.8MB load=2.9
+2026-12-12 11:48:01,037 INFO monitoring: METRICS event=heartbeat mem=2019.6/7863.7MB swap=3.1MB gpu=396MB/6144MB util=2% temp=63C power=24.45W rss=35.8MB load=3.16
+2026-12-12 11:48:31,270 INFO monitoring: METRICS event=heartbeat mem=1905.6/7863.7MB swap=3.1MB gpu=400MB/6144MB util=16% temp=61C power=9.25W rss=35.8MB load=3.5
+2026-12-12 11:49:01,494 INFO monitoring: METRICS event=heartbeat mem=1916.7/7863.7MB swap=3.1MB gpu=401MB/6144MB util=15% temp=60C power=8.64W rss=35.8MB load=3.56
+2026-12-12 11:49:19,151 INFO monitoring: METRICS event=meeting_done mem=1152.4/7863.7MB swap=3.1MB gpu=402MB/6144MB util=15% temp=60C power=9.02W rss=35.8MB load=3.53
+2026-12-12 11:49:19,162 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:49:19,243 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1156.2/7863.7MB swap=3.1MB gpu=402MB/6144MB util=16% temp=60C power=9.22W rss=35.8MB load=3.53
+2026-12-12 11:49:19,262 INFO worker: Диаризация #10 2026-12-09_11-00-28_Conference_Эксплуатация SSO.mp4
+2026-12-12 11:49:19,339 INFO monitoring: METRICS event=meeting_claimed mem=1153.4/7863.7MB swap=3.1MB gpu=402MB/6144MB util=16% temp=60C power=9.32W rss=35.8MB load=3.53
+2026-12-12 11:49:27,223 INFO monitoring: METRICS event=diarize_device_resolved mem=1932.2/7863.7MB swap=3.1MB gpu=404MB/6144MB util=15% temp=60C power=8.73W rss=738.4MB load=3.33
+2026-12-12 11:49:27,223 INFO secretary.pipeline: diarize: загрузка pipeline pyannote/speaker-diarization-3.1 device=cuda
+2026-12-12 11:49:27,801 INFO speechbrain.utils.quirks: Applied quirks (see `speechbrain.utils.quirks`): [disable_jit_profiling, allow_tf32]
+2026-12-12 11:49:27,801 INFO speechbrain.utils.quirks: Excluded quirks specified by the `SB_DISABLE_QUIRKS` environment (comma-separated list): []
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:49:28,884 INFO secretary.pipeline: diarize: pipeline загружен за 1.7s
+2026-12-12 11:49:29,071 WARNING secretary.pipeline: Diarization использует CUDA (mem_fraction=0.5, риск hard hang в WSL/driver).
+2026-12-12 11:49:29,116 INFO monitoring: METRICS event=diarize_cuda_enabled mem=2098.1/7863.7MB swap=3.1MB gpu=475MB/6144MB util=15% temp=61C power=14.93W rss=985.7MB load=3.22
+2026-12-12 11:49:29,116 INFO secretary.pipeline: diarize: перенос pipeline на CUDA...
+2026-12-12 11:49:29,166 INFO secretary.pipeline: diarize: pipeline на CUDA
+2026-12-12 11:49:29,169 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:29,211 INFO monitoring: METRICS event=diarize_inference_start mem=2100.2/7863.7MB swap=3.1MB gpu=537MB/6144MB util=15% temp=61C power=24.08W rss=995.5MB load=3.22
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/pyannote/audio/models/blocks/pooling.py:104: UserWarning: std(): degrees of freedom is <= 0. Correction should be strictly less than the reduction factor (input numel divided by output numel). (Triggered internally at /pytorch/aten/src/ATen/native/ReduceOps.cpp:1831.)
+  std = sequences.std(dim=-1, correction=1)
+2026-12-12 11:49:31,902 INFO monitoring: METRICS event=heartbeat mem=2586.6/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=91% temp=68C power=51.36W rss=35.8MB load=3.22
+2026-12-12 11:49:33,491 INFO secretary.pipeline: diarize: inference завершён за 4.3s
+2026-12-12 11:49:33,537 INFO monitoring: METRICS event=diarize_inference_done mem=2575.8/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=67C power=59.39W rss=1566.1MB load=3.04
+2026-12-12 11:49:33,537 INFO secretary.pipeline: diarize: извлечено реплик=1
+2026-12-12 11:49:33,541 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:33,582 INFO monitoring: METRICS event=diarize_inference_start mem=2570.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=67C power=31.02W rss=1566.1MB load=3.04
+2026-12-12 11:49:37,339 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:37,378 INFO monitoring: METRICS event=diarize_inference_done mem=2540.5/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=91% temp=69C power=57.55W rss=1556.3MB load=3.04
+2026-12-12 11:49:37,378 INFO secretary.pipeline: diarize: извлечено реплик=11
+2026-12-12 11:49:37,383 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:37,425 INFO monitoring: METRICS event=diarize_inference_start mem=2554.8/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=91% temp=69C power=31.23W rss=1561.7MB load=3.04
+2026-12-12 11:49:41,185 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:41,241 INFO monitoring: METRICS event=diarize_inference_done mem=2537.8/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=70C power=58.25W rss=1557.0MB load=2.88
+2026-12-12 11:49:41,241 INFO secretary.pipeline: diarize: извлечено реплик=12
+2026-12-12 11:49:41,244 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:41,287 INFO monitoring: METRICS event=diarize_inference_start mem=2559.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=70C power=31.62W rss=1557.0MB load=2.88
+2026-12-12 11:49:45,040 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:45,105 INFO monitoring: METRICS event=diarize_inference_done mem=2534.4/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=70C power=58.13W rss=1556.5MB load=2.73
+2026-12-12 11:49:45,105 INFO secretary.pipeline: diarize: извлечено реплик=23
+2026-12-12 11:49:45,109 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:45,161 INFO monitoring: METRICS event=diarize_inference_start mem=2542.1/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=70C power=35.74W rss=1556.5MB load=2.73
+2026-12-12 11:49:48,940 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:48,990 INFO monitoring: METRICS event=diarize_inference_done mem=2527.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=71C power=50.83W rss=1556.6MB load=2.67
+2026-12-12 11:49:48,990 INFO secretary.pipeline: diarize: извлечено реплик=25
+2026-12-12 11:49:48,994 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:49,042 INFO monitoring: METRICS event=diarize_inference_start mem=2531.3/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=71C power=50.83W rss=1556.6MB load=2.67
+2026-12-12 11:49:52,833 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:52,889 INFO monitoring: METRICS event=diarize_inference_done mem=2549.5/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=72C power=57.79W rss=1556.6MB load=2.67
+2026-12-12 11:49:52,889 INFO secretary.pipeline: diarize: извлечено реплик=18
+2026-12-12 11:49:52,892 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:52,937 INFO monitoring: METRICS event=diarize_inference_start mem=2542.0/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=72C power=39.15W rss=1556.6MB load=2.67
+2026-12-12 11:49:56,743 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:49:56,792 INFO monitoring: METRICS event=diarize_inference_done mem=2520.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=72C power=56.46W rss=1556.6MB load=2.78
+2026-12-12 11:49:56,793 INFO secretary.pipeline: diarize: извлечено реплик=18
+2026-12-12 11:49:56,796 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:49:56,839 INFO monitoring: METRICS event=diarize_inference_start mem=2527.6/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=72C power=31.94W rss=1556.6MB load=2.78
+2026-12-12 11:50:00,647 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:00,695 INFO monitoring: METRICS event=diarize_inference_done mem=2520.9/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=73C power=44.88W rss=1556.7MB load=2.63
+2026-12-12 11:50:00,696 INFO secretary.pipeline: diarize: извлечено реплик=15
+2026-12-12 11:50:00,700 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:50:00,740 INFO monitoring: METRICS event=diarize_inference_start mem=2527.3/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=96% temp=73C power=44.88W rss=1562.1MB load=2.63
+2026-12-12 11:50:02,917 INFO monitoring: METRICS event=heartbeat mem=2550.0/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=75C power=53.32W rss=35.8MB load=2.63
+2026-12-12 11:50:04,555 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:04,601 INFO monitoring: METRICS event=diarize_inference_done mem=2529.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=73C power=58.07W rss=1556.7MB load=2.5
+2026-12-12 11:50:04,601 INFO secretary.pipeline: diarize: извлечено реплик=19
+2026-12-12 11:50:04,604 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:50:04,648 INFO monitoring: METRICS event=diarize_inference_start mem=2533.3/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=73C power=36.59W rss=1556.7MB load=2.5
+2026-12-12 11:50:08,462 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:08,505 INFO monitoring: METRICS event=diarize_inference_done mem=2533.9/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=76C power=53.63W rss=1556.7MB load=2.54
+2026-12-12 11:50:08,505 INFO secretary.pipeline: diarize: извлечено реплик=28
+2026-12-12 11:50:08,509 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:50:08,553 INFO monitoring: METRICS event=diarize_inference_start mem=2544.8/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=76C power=53.63W rss=1556.7MB load=2.54
+2026-12-12 11:50:12,381 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:12,427 INFO monitoring: METRICS event=diarize_inference_done mem=2509.1/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=74C power=47.31W rss=1556.7MB load=2.54
+2026-12-12 11:50:12,427 INFO secretary.pipeline: diarize: извлечено реплик=29
+2026-12-12 11:50:12,431 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:50:12,473 INFO monitoring: METRICS event=diarize_inference_start mem=2517.0/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=74C power=47.31W rss=1556.7MB load=2.54
+2026-12-12 11:50:16,320 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:16,371 INFO monitoring: METRICS event=diarize_inference_done mem=2512.0/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=75C power=46.35W rss=1556.7MB load=2.42
+2026-12-12 11:50:16,371 INFO secretary.pipeline: diarize: извлечено реплик=22
+2026-12-12 11:50:16,375 INFO secretary.pipeline: diarize: старт inference (90.0s аудио, device=cuda)
+2026-12-12 11:50:16,422 INFO monitoring: METRICS event=diarize_inference_start mem=2530.3/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=75C power=46.35W rss=1556.7MB load=2.42
+2026-12-12 11:50:20,248 INFO secretary.pipeline: diarize: inference завершён за 3.8s
+2026-12-12 11:50:20,297 INFO monitoring: METRICS event=diarize_inference_done mem=2511.6/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=75C power=42.87W rss=1556.7MB load=2.31
+2026-12-12 11:50:20,297 INFO secretary.pipeline: diarize: извлечено реплик=32
+2026-12-12 11:50:20,302 INFO secretary.pipeline: diarize: старт inference (87.7s аудио, device=cuda)
+2026-12-12 11:50:20,348 INFO monitoring: METRICS event=diarize_inference_start mem=2513.3/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=95% temp=75C power=42.87W rss=1562.0MB load=2.31
+2026-12-12 11:50:24,075 INFO secretary.pipeline: diarize: inference завершён за 3.7s
+2026-12-12 11:50:24,122 INFO monitoring: METRICS event=diarize_inference_done mem=2516.2/7863.7MB swap=3.1MB gpu=3477MB/6144MB util=93% temp=75C power=58.84W rss=1556.7MB load=2.2
+2026-12-12 11:50:24,122 INFO secretary.pipeline: diarize: извлечено реплик=26
+/home/grodon/ai-secretary/.venv/lib/python3.12/site-packages/lightning_fabric/utilities/cloud_io.py:73: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+2026-12-12 11:50:33,899 INFO monitoring: METRICS event=heartbeat mem=1678.5/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=67C power=9.17W rss=35.8MB load=2.26
+2026-12-12 11:51:04,157 INFO monitoring: METRICS event=heartbeat mem=1749.9/7863.7MB swap=3.1MB gpu=404MB/6144MB util=15% temp=63C power=9.81W rss=35.8MB load=2.89
+2026-12-12 11:51:34,385 INFO monitoring: METRICS event=heartbeat mem=1836.6/7863.7MB swap=3.1MB gpu=404MB/6144MB util=15% temp=62C power=8.69W rss=35.8MB load=3.21
+2026-12-12 11:52:04,636 INFO monitoring: METRICS event=heartbeat mem=1889.0/7863.7MB swap=3.1MB gpu=404MB/6144MB util=15% temp=61C power=8.79W rss=35.8MB load=3.36
+2026-12-12 11:52:09,114 INFO monitoring: METRICS event=meeting_done mem=1066.7/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=9.09W rss=35.8MB load=3.33
+2026-12-12 11:52:09,122 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:52:09,205 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1073.7/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=9.17W rss=35.8MB load=3.33
+2026-12-12 11:52:09,314 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:52:09,390 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1102.7/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=8.8W rss=35.8MB load=3.33
+2026-12-12 11:52:09,401 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 11:52:09,474 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1129.0/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=9.41W rss=35.8MB load=3.33
+2026-12-12 11:52:09,496 INFO worker: Пересобираю конспект #9
+2026-12-12 11:52:09,579 INFO monitoring: METRICS event=meeting_claimed mem=1152.8/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=9.16W rss=35.8MB load=3.33
+2026-12-12 11:52:09,721 INFO monitoring: METRICS event=resummary_start mem=1128.0/7863.7MB swap=3.1MB gpu=404MB/6144MB util=16% temp=61C power=9.21W rss=35.8MB load=3.33
+2026-12-12 11:52:09,739 INFO secretary.pipeline: Конспект: фрагмент 1 из 5
+2026-12-12 11:52:34,856 INFO monitoring: METRICS event=heartbeat mem=1500.1/7863.7MB swap=20.7MB gpu=4312MB/6144MB util=100% temp=72C power=49.76W rss=36.1MB load=2.54
+2026-12-12 11:53:05,066 INFO monitoring: METRICS event=heartbeat mem=1515.0/7863.7MB swap=20.7MB gpu=4312MB/6144MB util=100% temp=76C power=51.05W rss=36.1MB load=2.1
+2026-12-12 11:53:30,262 INFO monitoring: METRICS event=heartbeat mem=1505.6/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=35% temp=74C power=39.5W rss=36.1MB load=2.65
+2026-12-12 11:53:35,342 INFO monitoring: METRICS event=heartbeat mem=1516.9/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=34% temp=74C power=39.85W rss=36.1MB load=2.76
+2026-12-12 11:54:00,538 INFO monitoring: METRICS event=heartbeat mem=1497.0/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=34% temp=74C power=39.94W rss=36.1MB load=3.18
+2026-12-12 11:54:05,640 INFO monitoring: METRICS event=heartbeat mem=1499.0/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=37% temp=74C power=39.41W rss=36.1MB load=3.25
+2026-12-12 11:54:27,760 INFO secretary.pipeline: Конспект: фрагмент 2 из 5
+2026-12-12 11:54:30,928 INFO monitoring: METRICS event=heartbeat mem=1751.3/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=100% temp=78C power=51.29W rss=36.1MB load=3.51
+2026-12-12 11:54:36,045 INFO monitoring: METRICS event=heartbeat mem=1730.3/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=96% temp=78C power=49.39W rss=36.1MB load=3.31
+2026-12-12 11:55:01,501 INFO monitoring: METRICS event=heartbeat mem=1728.7/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=100% temp=79C power=49.73W rss=36.1MB load=2.52
+2026-12-12 11:55:31,733 INFO monitoring: METRICS event=heartbeat mem=1735.1/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=36% temp=76C power=37.69W rss=36.1MB load=2.38
+2026-12-12 11:55:58,909 INFO secretary.pipeline: Конспект: фрагмент 3 из 5
+2026-12-12 11:56:01,960 INFO monitoring: METRICS event=heartbeat mem=1961.5/7863.7MB swap=20.7MB gpu=4314MB/6144MB util=100% temp=79C power=51.61W rss=36.1MB load=3.02
+2026-12-12 11:56:32,162 INFO monitoring: METRICS event=heartbeat mem=1949.6/7863.7MB swap=20.6MB gpu=4314MB/6144MB util=100% temp=81C power=52.6W rss=36.1MB load=2.44
+2026-12-12 11:57:02,392 INFO monitoring: METRICS event=heartbeat mem=1957.5/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=35% temp=77C power=37.92W rss=36.1MB load=2.56
+2026-12-12 11:57:23,987 INFO secretary.pipeline: Конспект: фрагмент 4 из 5
+2026-12-12 11:57:32,650 INFO monitoring: METRICS event=heartbeat mem=2156.1/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=100% temp=80C power=50.27W rss=36.1MB load=2.89
+2026-12-12 11:58:02,866 INFO monitoring: METRICS event=heartbeat mem=2143.0/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=97% temp=82C power=50.06W rss=36.1MB load=2.3
+2026-12-12 11:58:33,609 INFO monitoring: METRICS event=heartbeat mem=2161.6/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=38% temp=76C power=31.68W rss=36.1MB load=3.26
+2026-12-12 11:58:59,094 INFO secretary.pipeline: Конспект: фрагмент 5 из 5
+2026-12-12 11:59:05,149 INFO monitoring: METRICS event=heartbeat mem=2368.1/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=99% temp=79C power=52.36W rss=36.1MB load=3.31
+2026-12-12 11:59:30,850 INFO monitoring: METRICS event=heartbeat mem=2340.3/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=34% temp=74C power=25.57W rss=36.1MB load=3.55
+2026-12-12 11:59:36,063 INFO monitoring: METRICS event=heartbeat mem=2389.5/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=92% temp=80C power=51.88W rss=36.1MB load=3.34
+2026-12-12 12:00:01,720 INFO monitoring: METRICS event=heartbeat mem=2411.9/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=34% temp=76C power=38.42W rss=36.1MB load=2.78
+2026-12-12 12:00:31,956 INFO monitoring: METRICS event=heartbeat mem=2419.8/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=35% temp=74C power=32.94W rss=36.1MB load=3.34
+2026-12-12 12:01:02,657 INFO monitoring: METRICS event=heartbeat mem=2438.4/7863.7MB swap=20.6MB gpu=4316MB/6144MB util=34% temp=75C power=35.5W rss=36.1MB load=3.6
+2026-12-12 12:01:15,434 INFO monitoring: METRICS event=resummary_done mem=964.4/7863.7MB swap=20.6MB gpu=405MB/6144MB util=32% temp=74C power=27.13W rss=36.8MB load=3.69
+2026-12-12 12:01:15,434 INFO secretary.pipeline: Конспект пересобран для встречи #9
+2026-12-12 12:01:15,955 INFO monitoring: METRICS event=meeting_done mem=1068.7/7863.7MB swap=20.6MB gpu=405MB/6144MB util=2% temp=73C power=23.71W rss=36.8MB load=3.69
+2026-12-12 12:01:15,965 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:01:16,049 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=993.4/7863.7MB swap=20.6MB gpu=405MB/6144MB util=2% temp=73C power=23.73W rss=36.8MB load=3.69
+2026-12-12 12:01:16,158 INFO worker: Пересобираю конспект #10
+2026-12-12 12:01:16,214 INFO monitoring: METRICS event=meeting_claimed mem=1108.3/7863.7MB swap=20.6MB gpu=413MB/6144MB util=2% temp=73C power=23.73W rss=36.8MB load=3.69
+2026-12-12 12:01:16,589 INFO monitoring: METRICS event=resummary_start mem=1153.9/7863.7MB swap=20.6MB gpu=476MB/6144MB util=2% temp=73C power=25.81W rss=36.8MB load=3.69
+2026-12-12 12:01:16,606 INFO secretary.pipeline: Конспект: фрагмент 1 из 2
+2026-12-12 12:01:33,072 INFO monitoring: METRICS event=heartbeat mem=1531.9/7863.7MB swap=20.6MB gpu=4312MB/6144MB util=100% temp=80C power=52.36W rss=36.8MB load=3.17
+2026-12-12 12:02:03,577 INFO monitoring: METRICS event=heartbeat mem=1519.4/7863.7MB swap=20.6MB gpu=4312MB/6144MB util=100% temp=82C power=50.02W rss=36.8MB load=2.31
+2026-12-12 12:02:35,151 INFO monitoring: METRICS event=heartbeat mem=1510.5/7863.7MB swap=20.6MB gpu=4259MB/6144MB util=35% temp=76C power=35.23W rss=36.8MB load=2.81
+2026-12-12 12:02:57,793 INFO secretary.pipeline: Конспект: фрагмент 2 из 2
+2026-12-12 12:03:01,033 INFO monitoring: METRICS event=heartbeat mem=1693.3/7863.7MB swap=20.6MB gpu=4291MB/6144MB util=95% temp=80C power=52.03W rss=36.8MB load=3.04
+2026-12-12 12:03:31,480 INFO monitoring: METRICS event=heartbeat mem=1715.4/7863.7MB swap=20.6MB gpu=4303MB/6144MB util=100% temp=83C power=52.38W rss=36.8MB load=2.36
+2026-12-12 12:04:02,312 INFO monitoring: METRICS event=heartbeat mem=1689.1/7863.7MB swap=20.6MB gpu=4306MB/6144MB util=37% temp=77C power=34.77W rss=36.8MB load=2.29
+2026-12-12 12:04:32,841 INFO monitoring: METRICS event=heartbeat mem=1904.3/7863.7MB swap=20.6MB gpu=4310MB/6144MB util=90% temp=80C power=52.09W rss=36.8MB load=2.96
+2026-12-12 12:05:03,063 INFO monitoring: METRICS event=heartbeat mem=1916.3/7863.7MB swap=20.6MB gpu=4310MB/6144MB util=33% temp=76C power=36.22W rss=36.8MB load=3.24
+2026-12-12 12:05:33,293 INFO monitoring: METRICS event=heartbeat mem=1912.0/7863.7MB swap=20.6MB gpu=4310MB/6144MB util=34% temp=75C power=33.85W rss=36.8MB load=3.54
+2026-12-12 12:06:03,523 INFO monitoring: METRICS event=heartbeat mem=1919.5/7863.7MB swap=20.6MB gpu=4310MB/6144MB util=34% temp=75C power=33.85W rss=36.8MB load=3.72
+2026-12-12 12:06:16,424 INFO monitoring: METRICS event=resummary_done mem=1080.9/7863.7MB swap=20.6MB gpu=402MB/6144MB util=34% temp=74C power=26.72W rss=36.8MB load=3.78
+2026-12-12 12:06:16,424 INFO secretary.pipeline: Конспект пересобран для встречи #10
+2026-12-12 12:06:16,648 INFO monitoring: METRICS event=meeting_done mem=975.8/7863.7MB swap=20.6MB gpu=402MB/6144MB util=34% temp=74C power=26.58W rss=36.8MB load=3.78
+2026-12-12 12:06:16,660 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:06:16,724 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1072.1/7863.7MB swap=20.6MB gpu=402MB/6144MB util=34% temp=74C power=26.64W rss=36.8MB load=3.78
+2026-12-12 12:06:16,736 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:06:16,784 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1096.4/7863.7MB swap=20.6MB gpu=402MB/6144MB util=34% temp=74C power=26.64W rss=36.8MB load=3.78
+2026-12-12 12:06:16,901 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:06:16,966 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1120.2/7863.7MB swap=20.6MB gpu=410MB/6144MB util=34% temp=74C power=26.43W rss=36.8MB load=3.78
+2026-12-12 12:06:16,981 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:06:17,036 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1166.9/7863.7MB swap=20.6MB gpu=412MB/6144MB util=34% temp=74C power=26.43W rss=36.8MB load=3.78
+2026-12-12 12:06:17,050 WARNING worker: WSL + CUDA diarization opt-in включён: риск hard hang dxg/GPU остаётся. Рекомендуется CPU.
+2026-12-12 12:06:17,095 INFO monitoring: METRICS event=diarize_cuda_wsl_risk mem=1221.3/7863.7MB swap=20.6MB gpu=420MB/6144MB util=34% temp=74C power=26.43W rss=36.8MB load=3.78
+2026-12-12 12:06:17,147 INFO worker: Обработано задач: 7

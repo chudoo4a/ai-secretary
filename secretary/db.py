@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     processing_token TEXT NOT NULL DEFAULT '',
     resummary_token TEXT NOT NULL DEFAULT '',
     diarization_token TEXT NOT NULL DEFAULT '',
+    glossary_applied_at TEXT,
+    glossary_rules_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -93,7 +95,8 @@ CREATE TABLE IF NOT EXISTS segments (
     start_sec REAL NOT NULL,
     end_sec REAL NOT NULL,
     speaker TEXT,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    text_raw TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_segments_meeting ON segments(meeting_id, start_sec);
@@ -183,10 +186,46 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(id);
+
+CREATE TABLE IF NOT EXISTS glossary_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS glossary_terms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER REFERENCES glossary_projects(id) ON DELETE CASCADE,
+    canonical TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
+
+CREATE TABLE IF NOT EXISTS glossary_backfill_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_backfill_meeting ON glossary_backfill_jobs(meeting_id);
+CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
 """
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 16
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -261,6 +300,66 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE meetings ADD COLUMN processing_token TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN resummary_token TEXT NOT NULL DEFAULT '';
         ALTER TABLE meetings ADD COLUMN diarization_token TEXT NOT NULL DEFAULT '';
+        """,
+    ),
+    (
+        13,
+        """
+        CREATE TABLE IF NOT EXISTS glossary_projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            name_norm TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS glossary_terms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER REFERENCES glossary_projects(id) ON DELETE CASCADE,
+            canonical TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_terms_project ON glossary_terms(project_id, enabled);
+        """,
+    ),
+    (
+        14,
+        """
+        ALTER TABLE segments ADD COLUMN text_raw TEXT;
+        """,
+    ),
+    (
+        15,
+        """
+        CREATE TABLE IF NOT EXISTS glossary_backfill_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'queued',
+            stats_json TEXT NOT NULL DEFAULT '{}',
+            error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_meeting ON glossary_backfill_jobs(meeting_id);
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
+        """,
+    ),
+    (
+        16,
+        """
+        ALTER TABLE meetings ADD COLUMN glossary_applied_at TEXT;
+        ALTER TABLE meetings ADD COLUMN glossary_rules_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN error TEXT NOT NULL DEFAULT '';
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN started_at TEXT;
+        ALTER TABLE glossary_backfill_jobs ADD COLUMN finished_at TEXT;
+        CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
         """,
     ),
 ]
@@ -341,6 +440,36 @@ def task_token_matches(config: dict[str, Any], meeting_id: int, task: str, token
         return False
     cur = str(row["tok"] or "")
     return (not cur) or cur == str(token)
+
+
+def _log_stale_task(config: dict[str, Any], meeting_id: int, task: str, token: str | None, action: str) -> None:
+    if not token:
+        return
+    try:
+        logger.warning("stale_task_ignored meeting=%s task=%s action=%s token=%s", meeting_id, task, action, str(token)[:8])
+    except Exception:
+        pass
+    try:
+        from .monitoring import log_metrics  # lazy import to avoid cycles
+        log_metrics(config, "stale_task_ignored", meeting_id=int(meeting_id), task=str(task), action=str(action), token=str(token)[:8])
+    except Exception:
+        pass
+
+
+def guarded_task_update(config: dict[str, Any], meeting_id: int, task: str, token: str | None, action: str, query: str, vals: list[Any]) -> bool:
+    """Execute an UPDATE with optional token guard and stale-task logging."""
+    q = query
+    v = list(vals)
+    if token:
+        col = _task_token_col(task)
+        q += f" AND ({col}=? OR {col}='')"
+        v.append(token)
+    with connect(config) as conn:
+        cur = conn.execute(q, tuple(v))
+        ok = cur.rowcount > 0
+    if not ok and token and not task_token_matches(config, meeting_id, task, token):
+        _log_stale_task(config, meeting_id, task, token, action)
+    return ok
 
 
 def kv_set(config: dict[str, Any], key: str, value: str) -> None:
@@ -528,17 +657,12 @@ def claim_resummary(config: dict[str, Any]) -> dict[str, Any] | None:
         conn.close()
 
 
-def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> None:
-    with connect(config) as conn:
-        where = "id=?"
-        vals: list[Any] = [now_iso(), meeting_id]
-        if task_token:
-            where += " AND (resummary_token=? OR resummary_token='')"
-            vals.append(task_token)
-        conn.execute(
-            f"UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE {where}",
-            tuple(vals),
-        )
+def finish_resummary(config: dict[str, Any], meeting_id: int, task_token: str | None = None) -> bool:
+    return guarded_task_update(
+        config, meeting_id, 'resummary', task_token, 'finish_resummary',
+        "UPDATE meetings SET needs_resummary=0, resummary_token='', updated_at=? WHERE id=?",
+        [now_iso(), meeting_id],
+    )
 
 
 def recover_processing(config: dict[str, Any]) -> int:
@@ -561,7 +685,9 @@ def recover_processing(config: dict[str, Any]) -> int:
         blocked = conn.execute("SELECT 1 FROM kv WHERE key='diarization_cuda_blocked'").fetchone() is not None
         if inflight or blocked:
             conn.execute(
-                "UPDATE meetings SET needs_diarization=0, diarization_token='', error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
+                "UPDATE meetings SET needs_diarization=0, diarization_token='', "
+                "needs_resummary=CASE WHEN needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? "
                 "WHERE needs_diarization=2 AND status='done'",
                 ("Диаризация CUDA заблокирована после предыдущего сбоя/hang; запустите вручную на CPU.", now_iso()),
             )
@@ -571,6 +697,11 @@ def recover_processing(config: dict[str, Any]) -> int:
                 "WHERE needs_diarization=2 AND status='done'",
                 (now_iso(),),
             )
+        # glossary backfill jobs: зависший processing -> queued
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='queued', error='Backfill был прерван, запущен заново', updated_at=? WHERE status='processing'",
+            (now_iso(),),
+        )
         return int(cursor.rowcount)
 
 
@@ -590,6 +721,9 @@ def replace_meeting_artifacts(
     clear_error: bool = False,
     task_token: str | None = None,
     task: str = "process",
+    expected_updated_at: str | None = None,
+    glossary_applied_at: str | None = None,
+    glossary_rules_hash: str | None = None,
 ) -> bool:
     with connect(config) as conn:
         where = "id=?"
@@ -598,13 +732,18 @@ def replace_meeting_artifacts(
             col = _task_token_col(task)
             where += f" AND ({col}=? OR {col}='')"
             vals_guard.append(task_token)
+        if expected_updated_at is not None:
+            # Optimistic lock: строка не должна меняться между чтением и записью
+            # (гонка ручного backfill с claim задачи воркером).
+            where += " AND updated_at=?"
+            vals_guard.append(expected_updated_at)
         row = conn.execute(f"SELECT id FROM meetings WHERE {where}", tuple(vals_guard)).fetchone()
         if row is None:
             return False
         conn.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
         conn.execute("DELETE FROM chunks WHERE meeting_id=?", (meeting_id,))
         conn.executemany(
-            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text) VALUES(?,?,?,?,?)",
+            "INSERT INTO segments(meeting_id, start_sec, end_sec, speaker, text, text_raw) VALUES(?,?,?,?,?,?)",
             [
                 (
                     meeting_id,
@@ -612,6 +751,7 @@ def replace_meeting_artifacts(
                     float(segment.get("end", segment.get("end_sec", 0.0))),
                     segment.get("speaker") or "",
                     segment.get("text", ""),
+                    segment.get("text_raw"),
                 )
                 for segment in segments
             ],
@@ -650,14 +790,27 @@ def replace_meeting_artifacts(
             sets.append("error=NULL")
         elif error is not None:
             sets.append("error=?"); vals.append(str(error)[:5000])
+        if glossary_applied_at is not None:
+            sets.append("glossary_applied_at=?"); vals.append(glossary_applied_at)
+        if glossary_rules_hash is not None:
+            sets.append("glossary_rules_hash=?"); vals.append(str(glossary_rules_hash))
         vals.append(meeting_id)
         where_upd = "id=?"
         if task_token:
             col = _task_token_col(task)
             where_upd += f" AND ({col}=? OR {col}='')"
             vals.append(task_token)
+        if expected_updated_at is not None:
+            where_upd += " AND updated_at=?"
+            vals.append(expected_updated_at)
         cur = conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE {where_upd}", vals)
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+        if not ok:
+            # Откатываем удаление/вставку артефактов: запись не прошла по guard'у.
+            conn.rollback()
+    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
+        _log_stale_task(config, meeting_id, task, task_token, 'replace_meeting_artifacts')
+    return ok
 
 
 def save_transcription(
@@ -718,7 +871,10 @@ def save_summary(
             f"participants_manual=?, error=?, updated_at=? WHERE {where}",
             tuple(vals),
         )
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, task, task_token):
+        _log_stale_task(config, meeting_id, task, task_token, 'save_summary')
+    return ok
 
 
 def finish_meeting(
@@ -728,6 +884,10 @@ def finish_meeting(
     error: str | None = None,
     task_token: str | None = None,
 ) -> bool:
+    lib_root = config.get("library_dir") or (ROOT / "library")
+    if markdown_path and not _path_under_root(markdown_path, lib_root):
+        logger.warning("finish_meeting rejected outside library_dir meeting=%s path=%s", meeting_id, markdown_path)
+        return False
     with connect(config) as conn:
         where = "id=? AND status IN ('processing', 'done')"
         vals: list[Any] = [markdown_path, error, now_iso(), now_iso(), meeting_id]
@@ -739,7 +899,10 @@ def finish_meeting(
             "needs_resummary=0, force_process=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'finish_meeting')
+    return ok
 
 
 def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_token: str | None = None) -> bool:
@@ -754,7 +917,10 @@ def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_t
             "needs_resummary=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'mark_duplicate')
+    return ok
 
 
 def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type: str = "", task_token: str | None = None) -> bool:
@@ -769,22 +935,31 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type
             "needs_resummary=0, needs_diarization=0, processing_token='', updated_at=? WHERE " + where,
             tuple(vals),
         )
-        return cursor.rowcount > 0
+        ok = cursor.rowcount > 0
+    if not ok and task_token and not task_token_matches(config, meeting_id, 'process', task_token):
+        _log_stale_task(config, meeting_id, 'process', task_token, 'fail_meeting')
+    return ok
+
+
+def _path_under_root(path: str | Path, root: str | Path) -> bool:
+    try:
+        p = Path(path).expanduser().resolve()
+        r = Path(root).expanduser().resolve()
+        return p.is_relative_to(r)
+    except Exception:
+        return False
 
 
 def set_markdown_path(config: dict[str, Any], meeting_id: int, path: str, task_token: str | None = None, task: str = "process") -> bool:
-    with connect(config) as conn:
-        where = "id=?"
-        vals: list[Any] = [path, now_iso(), meeting_id]
-        if task_token:
-            col = _task_token_col(task)
-            where += f" AND ({col}=? OR {col}='')"
-            vals.append(task_token)
-        cur = conn.execute(
-            f"UPDATE meetings SET markdown_path=?, updated_at=? WHERE {where}",
-            tuple(vals),
-        )
-        return cur.rowcount > 0
+    lib_root = config.get("library_dir") or (ROOT / "library")
+    if path and not _path_under_root(path, lib_root):
+        logger.warning("set_markdown_path rejected outside library_dir meeting=%s path=%s", meeting_id, path)
+        return False
+    return guarded_task_update(
+        config, meeting_id, task, task_token, 'set_markdown_path',
+        "UPDATE meetings SET markdown_path=?, updated_at=? WHERE id=?",
+        [path, now_iso(), meeting_id],
+    )
 
 
 def set_retry(config: dict[str, Any], meeting_id: int) -> bool:
@@ -853,12 +1028,25 @@ def claim_diarization(config: dict[str, Any]) -> dict[str, Any] | None:
         conn.close()
 
 
-def finish_diarization(config: dict[str, Any], meeting_id: int) -> None:
+def fail_diarization(
+    config: dict[str, Any],
+    meeting_id: int,
+    error: str,
+    token: str | None = None,
+) -> bool:
+    """Терминальный сбой диаризации: снять клейм и поставить пересборку конспекта.
+
+    needs_resummary ставится в той же транзакции, чтобы placeholder-конспект
+    не остался навсегда (см. process_meeting с diarization_deferred).
+    """
     with connect(config) as conn:
-        conn.execute(
-            "UPDATE meetings SET needs_diarization=0, updated_at=? WHERE id=?",
-            (now_iso(), meeting_id),
+        cursor = conn.execute(
+            "UPDATE meetings SET needs_diarization=0, diarization_token='', error=?, "
+            "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+            "updated_at=? WHERE id=? AND status='done' AND (diarization_token=? OR diarization_token='')",
+            (str(error)[:5000], now_iso(), meeting_id, token or ""),
         )
+        return cursor.rowcount > 0
 
 
 def list_meetings(
@@ -1317,6 +1505,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
     """Move samples from source speaker into target speaker and delete source.
 
     Target must have manually set FIO (not auto-created "Новый спикер...").
+    DB changes committed before filesystem remap; file errors are logged/returned.
     """
     if int(source_speaker_id) == int(target_speaker_id):
         raise ValueError("Нельзя объединить спикера с самим собой")
@@ -1327,7 +1516,14 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
     tgt_name = str(tgt.get("full_name") or "").strip()
     if not tgt_name or tgt_name.lower().startswith("новый спикер"):
         raise ValueError("Целевой спикер должен иметь вручную указанное ФИО")
+
+    file_errors: list[str] = []
+    sample_moves: list[tuple[Path, Path, int]] = []
+    markdown_remaps: list[tuple[Path, int]] = []
     moved_samples = 0
+    affected_meeting_ids: list[int] = []
+    src_name = str(src.get("full_name") or "").strip()
+
     with connect(config) as conn:
         src_samples = conn.execute(
             "SELECT id, file_path FROM speaker_samples WHERE speaker_id=? ORDER BY id",
@@ -1340,15 +1536,13 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
             if old.exists():
                 samples_dir = speaker_samples_dir(config)
                 new_name = f"speaker_{int(target_speaker_id)}_{old.name}"
-                # avoid collisions
                 candidate = samples_dir / new_name
                 if candidate.exists() and candidate.resolve() != old.resolve():
                     stem, suffix = candidate.stem, candidate.suffix
                     candidate = samples_dir / f"{stem}_{int(row['id'])}{suffix}"
                 if candidate.resolve() != old.resolve():
                     candidate.parent.mkdir(parents=True, exist_ok=True)
-                    old.replace(candidate)
-                    secure_chmod(candidate, 0o600)
+                    sample_moves.append((old, candidate, int(row["id"])))
                     new_path = str(candidate)
             conn.execute(
                 "UPDATE speaker_samples SET speaker_id=?, file_path=? WHERE id=?",
@@ -1356,18 +1550,18 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
             )
             moved_samples += 1
         conn.execute("DELETE FROM speaker_samples WHERE speaker_id=?", (int(source_speaker_id),))
-        src_name = str(src.get("full_name") or "").strip()
         conn.execute("DELETE FROM speakers WHERE id=?", (int(source_speaker_id),))
         conn.execute("UPDATE speakers SET updated_at=? WHERE id=?", (now_iso(), int(target_speaker_id)))
-        # Propagate display-name mapping in meetings JSON fields.
-        affected_meeting_ids: list[int] = []
+
         if src_name and src_name != tgt_name:
-            rows = conn.execute("SELECT id, speaker_names, speaker_names_manual, participants, participants_llm, markdown_path, status FROM meetings").fetchall()
+            rows = conn.execute(
+                "SELECT id, speaker_names, speaker_names_manual, participants, participants_llm, markdown_path, status FROM meetings"
+            ).fetchall()
             for r in rows:
                 changed = False
-                # also detect in segments/chunks for deterministic remap
                 seg_hit = conn.execute("SELECT 1 FROM segments WHERE meeting_id=? AND speaker=? LIMIT 1", (int(r["id"]), src_name)).fetchone()
                 chunk_hit = conn.execute("SELECT 1 FROM chunks WHERE meeting_id=? AND text LIKE ? LIMIT 1", (int(r["id"]), f"%[{src_name}]%")).fetchone()
+
                 def _replace_map(raw):
                     nonlocal changed
                     try:
@@ -1377,13 +1571,14 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                     if not isinstance(obj, dict):
                         return raw
                     new_obj = {}
-                    for k,v in obj.items():
+                    for k, v in obj.items():
                         vs = str(v or "").strip()
                         if vs == src_name:
                             new_obj[k] = tgt_name; changed = True
                         else:
                             new_obj[k] = v
                     return json.dumps(new_obj, ensure_ascii=False)
+
                 def _replace_list(raw):
                     nonlocal changed
                     try:
@@ -1400,6 +1595,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                         if vs and vs not in seen:
                             seen.add(vs); out.append(vs)
                     return json.dumps(out, ensure_ascii=False)
+
                 sn=_replace_map(r["speaker_names"])
                 snm=_replace_map(r["speaker_names_manual"])
                 p=_replace_list(r["participants"])
@@ -1407,15 +1603,20 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                 if changed or seg_hit or chunk_hit:
                     affected_meeting_ids.append(int(r["id"]))
                     if changed:
-                        conn.execute("UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
-                                     (sn,snm,p,pl,now_iso(), int(r["id"])))
-                    # deterministic artifact remap (no LLM resummary)
+                        conn.execute(
+                            "UPDATE meetings SET speaker_names=?, speaker_names_manual=?, participants=?, participants_llm=?, updated_at=? WHERE id=?",
+                            (sn,snm,p,pl,now_iso(), int(r["id"])),
+                        )
                     conn.execute("UPDATE segments SET speaker=? WHERE meeting_id=? AND speaker=?", (tgt_name, int(r["id"]), src_name))
-                    conn.execute("UPDATE chunks SET text=REPLACE(text, ?, ?), speaker=CASE WHEN speaker=? THEN ? ELSE speaker END WHERE meeting_id=? AND (text LIKE ? OR speaker=?)",
-                                 (f"[{src_name}]", f"[{tgt_name}]", src_name, tgt_name, int(r["id"]), f"%[{src_name}]%", src_name))
-                    # deterministic transcript remap (no LLM summary regeneration)
+                    conn.execute(
+                        "UPDATE chunks SET text=REPLACE(text, ?, ?), speaker=CASE WHEN speaker=? THEN ? ELSE speaker END WHERE meeting_id=? AND (text LIKE ? OR speaker=?)",
+                        (f"[{src_name}]", f"[{tgt_name}]", src_name, tgt_name, int(r["id"]), f"%[{src_name}]%", src_name),
+                    )
                     try:
-                        segs = conn.execute("SELECT start_sec, speaker, text FROM segments WHERE meeting_id=? ORDER BY start_sec,id", (int(r["id"]),)).fetchall()
+                        segs = conn.execute(
+                            "SELECT start_sec, speaker, text FROM segments WHERE meeting_id=? ORDER BY start_sec,id",
+                            (int(r["id"]),),
+                        ).fetchall()
                         if segs:
                             from .utils import format_ts as _format_ts
                             lines=[]
@@ -1432,29 +1633,40 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
                             new_transcript = "\n".join(lines).strip() + "\n"
                             conn.execute("UPDATE meetings SET transcript=?, updated_at=? WHERE id=?", (new_transcript, now_iso(), int(r["id"])))
                     except Exception:
-                        pass
-                    # Policy A: summary/decisions/tasks/embeddings are not regenerated; mark potential staleness in logs only.
+                        logger.warning("merge_speakers: transcript remap failed meeting #%s", r["id"], exc_info=True)
                     try:
                         logger.info("Merge remap: meeting #%s updated (segments/chunks/transcript/markdown); summary/embeddings unchanged", r["id"])
                     except Exception:
                         pass
-                    # file remap best-effort
-                    for pth_key in ("markdown_path",):
-                        pth = str(r[pth_key] or "").strip()
-                        if not pth: continue
+                    pth = str(r["markdown_path"] or "").strip()
+                    if pth:
                         pp = Path(pth)
-                        if not pp.exists(): continue
-                        try:
-                            txt = pp.read_text(encoding='utf-8', errors='replace')
-                            new_txt = txt.replace(f"[{src_name}]", f"[{tgt_name}]").replace(f"- {src_name}", f"- {tgt_name}")
-                            new_txt = new_txt.replace(f" {src_name}: ", f" {tgt_name}: ")
-                            if new_txt.startswith(src_name + ": "):
-                                new_txt = tgt_name + ": " + new_txt[len(src_name)+2:]
-                            new_txt = new_txt.replace("\n" + src_name + ": ", "\n" + tgt_name + ": ")
-                            if new_txt != txt:
-                                pp.write_text(new_txt, encoding='utf-8')
-                        except Exception:
-                            pass
+                        if pp.exists():
+                            markdown_remaps.append((pp, int(r["id"])))
+
+    # FS after DB commit
+    for old, candidate, sid in sample_moves:
+        try:
+            if old.exists():
+                old.replace(candidate)
+                secure_chmod(candidate, 0o600)
+        except Exception:
+            file_errors.append(f"sample:{sid}")
+            logger.warning("merge_speakers: не удалось переместить sample #%s", sid, exc_info=True)
+    for pp, mid in markdown_remaps:
+        try:
+            txt = pp.read_text(encoding='utf-8', errors='replace')
+            new_txt = txt.replace(f"[{src_name}]", f"[{tgt_name}]").replace(f"- {src_name}", f"- {tgt_name}")
+            new_txt = new_txt.replace(f" {src_name}: ", f" {tgt_name}: ")
+            if new_txt.startswith(src_name + ": "):
+                new_txt = tgt_name + ": " + new_txt[len(src_name)+2:]
+            new_txt = new_txt.replace("\n" + src_name + ": ", "\n" + tgt_name + ": ")
+            if new_txt != txt:
+                pp.write_text(new_txt, encoding='utf-8')
+        except Exception:
+            file_errors.append(f"markdown:{mid}")
+            logger.warning("merge_speakers: не удалось обновить markdown %s для встречи #%s", pp, mid, exc_info=True)
+
     return {
         "source_id": int(source_speaker_id),
         "target_id": int(target_speaker_id),
@@ -1462,12 +1674,7 @@ def merge_speakers(config: dict[str, Any], source_speaker_id: int, target_speake
         "target_name": tgt_name,
         "source_name": src_name,
         "affected_meeting_ids": affected_meeting_ids,
-    }
-    return {
-        "source_id": int(source_speaker_id),
-        "target_id": int(target_speaker_id),
-        "moved_samples": moved_samples,
-        "target_name": tgt_name,
+        "file_errors": file_errors,
     }
 
 
@@ -1540,6 +1747,11 @@ def get_report(config: dict[str, Any], report_id: int) -> dict[str, Any] | None:
 
 
 def update_report_paths(config: dict[str, Any], report_id: int, path_docx: str | None = None, path_pdf: str | None = None, clear_export_error: bool = True) -> None:
+    reports_root = config.get("reports_dir") or (ROOT / "reports")
+    for candidate in (path_docx, path_pdf):
+        if candidate and not _path_under_root(candidate, reports_root):
+            logger.warning("update_report_paths rejected outside reports_dir report=%s path=%s", report_id, candidate)
+            return
     sets = ["updated_at=?"]
     vals: list[Any] = [now_iso()]
     if path_docx is not None:
@@ -1592,3 +1804,355 @@ def stats(config: dict[str, Any]) -> dict[str, int]:
     data = {row["status"]: int(row["count"]) for row in rows}
     data["total"] = sum(data.values())
     return data
+
+
+# ---------------------------------------------------------------------------
+# Glossary (project -> terms/aliases) for ASR post-correction and LLM hints
+# ---------------------------------------------------------------------------
+
+def normalize_glossary_name(name: str) -> str:
+    return " ".join(str(name or "").casefold().split())
+
+
+def _clean_aliases(aliases: list[Any] | str | None) -> list[str]:
+    raw: list[Any]
+    if aliases is None:
+        raw = []
+    elif isinstance(aliases, str):
+        # allow comma or newline separated
+        raw = re.split(r"[\n,]+", aliases)
+    elif isinstance(aliases, list):
+        raw = aliases
+    else:
+        raw = [aliases]
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        alias = " ".join(str(item or "").split()).strip()
+        if not alias:
+            continue
+        key = alias.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(alias)
+    return result
+
+
+def list_glossary_projects(config: dict[str, Any]) -> list[dict[str, Any]]:
+    init_db(config)
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT p.*, (SELECT COUNT(*) FROM glossary_terms t WHERE t.project_id=p.id) AS term_count "
+            "FROM glossary_projects p ORDER BY p.name COLLATE NOCASE, p.id"
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_glossary_project(config: dict[str, Any], project_id: int) -> dict[str, Any] | None:
+    init_db(config)
+    with connect(config) as conn:
+        row = conn.execute("SELECT * FROM glossary_projects WHERE id=?", (project_id,)).fetchone()
+    return _row(row)
+
+
+def create_glossary_project(config: dict[str, Any], name: str, description: str = "") -> int:
+    init_db(config)
+    clean = " ".join(str(name or "").split()).strip()
+    if not clean:
+        raise ValueError("Название проекта не может быть пустым")
+    norm = normalize_glossary_name(clean)
+    now = now_iso()
+    try:
+        with connect(config) as conn:
+            cur = conn.execute(
+                "INSERT INTO glossary_projects(name, name_norm, description, created_at, updated_at) VALUES(?,?,?,?,?)",
+                (clean, norm, str(description or "").strip(), now, now),
+            )
+            return int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("Проект с таким названием уже существует") from exc
+
+
+def update_glossary_project(config: dict[str, Any], project_id: int, name: str, description: str = "") -> bool:
+    init_db(config)
+    clean = " ".join(str(name or "").split()).strip()
+    if not clean:
+        raise ValueError("Название проекта не может быть пустым")
+    norm = normalize_glossary_name(clean)
+    try:
+        with connect(config) as conn:
+            old = conn.execute("SELECT name, name_norm FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
+            cur = conn.execute(
+                "UPDATE glossary_projects SET name=?, name_norm=?, description=?, updated_at=? WHERE id=?",
+                (clean, norm, str(description or "").strip(), now_iso(), project_id),
+            )
+            if cur.rowcount > 0 and old is not None:
+                old_norm = str(old["name_norm"] or "")
+                if old_norm and old_norm != norm:
+                    # Сохраняем привязку встреч к проекту по нормализованному имени.
+                    # Ручные проекты (project_manual=1) не трогаем.
+                    conn.execute(
+                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND lower(trim(project))=?",
+                        (clean, now_iso(), str(old["name"] or "").strip().lower()),
+                    )
+                    # fallback для старых записей с расхождением регистра/пробелов
+                    conn.execute(
+                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND project<>? AND trim(project)<>'' AND lower(trim(project))=?",
+                        (clean, now_iso(), clean, clean.lower()),
+                    )
+            return cur.rowcount > 0
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("Проект с таким названием уже существует") from exc
+
+
+def delete_glossary_project(config: dict[str, Any], project_id: int) -> bool:
+    init_db(config)
+    with connect(config) as conn:
+        cur = conn.execute("DELETE FROM glossary_projects WHERE id=?", (project_id,))
+        return cur.rowcount > 0
+
+
+def _normalize_term_payload(canonical: str, aliases: list[Any] | str | None, description: str = "", enabled: bool = True) -> dict[str, Any]:
+    canon = " ".join(str(canonical or "").split()).strip()
+    if not canon:
+        raise ValueError("Каноническое название термина не может быть пустым")
+    clean_aliases = _clean_aliases(aliases)
+    canon_key = canon.casefold()
+    clean_aliases = [a for a in clean_aliases if a.casefold() != canon_key]
+    return {
+        "canonical": canon,
+        "description": str(description or "").strip(),
+        "aliases_json": json.dumps(clean_aliases, ensure_ascii=False),
+        "enabled": 1 if enabled else 0,
+    }
+
+
+def list_glossary_terms(config: dict[str, Any], project_id: int | None = None, include_disabled: bool = True) -> list[dict[str, Any]]:
+    init_db(config)
+    clauses = []
+    params: list[Any] = []
+    if project_id is None:
+        clauses.append("project_id IS NULL")
+    else:
+        clauses.append("project_id=?")
+        params.append(int(project_id))
+    if not include_disabled:
+        clauses.append("enabled=1")
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with connect(config) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM glossary_terms{where} ORDER BY canonical COLLATE NOCASE, id",
+            params,
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result
+
+
+def list_all_glossary_terms(config: dict[str, Any], include_disabled: bool = True) -> list[dict[str, Any]]:
+    init_db(config)
+    where = "" if include_disabled else " WHERE t.enabled=1"
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT t.*, p.name AS project_name, p.name_norm AS project_name_norm "
+            "FROM glossary_terms t LEFT JOIN glossary_projects p ON p.id=t.project_id"
+            f"{where} ORDER BY (t.project_id IS NULL) DESC, p.name COLLATE NOCASE, t.canonical COLLATE NOCASE, t.id"
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result
+
+
+def create_glossary_term(
+    config: dict[str, Any],
+    canonical: str,
+    aliases: list[Any] | str | None = None,
+    description: str = "",
+    project_id: int | None = None,
+    enabled: bool = True,
+) -> int:
+    init_db(config)
+    payload = _normalize_term_payload(canonical, aliases, description, enabled)
+    now = now_iso()
+    with connect(config) as conn:
+        if project_id is not None:
+            exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
+            if not exists:
+                raise ValueError("Проект справочника не найден")
+        cur = conn.execute(
+            "INSERT INTO glossary_terms(project_id, canonical, description, aliases_json, enabled, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (int(project_id) if project_id is not None else None, payload["canonical"], payload["description"], payload["aliases_json"], payload["enabled"], now, now),
+        )
+        return int(cur.lastrowid)
+
+
+def update_glossary_term(
+    config: dict[str, Any],
+    term_id: int,
+    canonical: str,
+    aliases: list[Any] | str | None = None,
+    description: str = "",
+    project_id: int | None = None,
+    enabled: bool = True,
+) -> bool:
+    init_db(config)
+    payload = _normalize_term_payload(canonical, aliases, description, enabled)
+    with connect(config) as conn:
+        if project_id is not None:
+            exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
+            if not exists:
+                raise ValueError("Проект справочника не найден")
+        cur = conn.execute(
+            "UPDATE glossary_terms SET project_id=?, canonical=?, description=?, aliases_json=?, enabled=?, updated_at=? WHERE id=?",
+            (int(project_id) if project_id is not None else None, payload["canonical"], payload["description"], payload["aliases_json"], payload["enabled"], now_iso(), int(term_id)),
+        )
+        return cur.rowcount > 0
+
+
+def delete_glossary_term(config: dict[str, Any], term_id: int) -> bool:
+    init_db(config)
+    with connect(config) as conn:
+        cur = conn.execute("DELETE FROM glossary_terms WHERE id=?", (int(term_id),))
+        return cur.rowcount > 0
+
+
+def enqueue_glossary_backfill(config: dict[str, Any], meeting_ids: list[int], *, rebuild_summary: bool = False) -> dict[str, Any]:
+    """Создаёт задания backfill для встреч (идемпотентно для queued/processing)."""
+    init_db(config)
+    now = now_iso()
+    created: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    with connect(config) as conn:
+        for mid in meeting_ids:
+            mid = int(mid)
+            row = conn.execute("SELECT id, status, needs_diarization, needs_resummary FROM meetings WHERE id=?", (mid,)).fetchone()
+            if row is None:
+                skipped.append({"meeting_id": mid, "reason": "встреча не найдена"})
+                continue
+            if str(row["status"] or "") != "done":
+                skipped.append({"meeting_id": mid, "reason": f"статус {row['status']!r} — доступно только для done"})
+                continue
+            if int(row["needs_diarization"] or 0) != 0 or int(row["needs_resummary"] or 0) != 0:
+                skipped.append({"meeting_id": mid, "reason": "есть незавершённая диаризация/пересборка конспекта"})
+                continue
+            stats = json.dumps({"rebuild_summary": bool(rebuild_summary)}, ensure_ascii=False)
+            # Атомарная дедупликация: вставка только если нет активного job.
+            cur = conn.execute(
+                "INSERT INTO glossary_backfill_jobs(meeting_id,status,stats_json,error,created_at,updated_at) "
+                "SELECT ?, 'queued', ?, '', ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM glossary_backfill_jobs WHERE meeting_id=? AND status IN ('queued','processing'))",
+                (mid, stats, now, now, mid),
+            )
+            if cur.rowcount == 1:
+                created.append(int(cur.lastrowid))
+            else:
+                existing = conn.execute(
+                    "SELECT id FROM glossary_backfill_jobs WHERE meeting_id=? AND status IN ('queued','processing') ORDER BY id DESC LIMIT 1",
+                    (mid,),
+                ).fetchone()
+                reason = f"уже в очереди (job #{existing['id']})" if existing else "не удалось создать задание"
+                skipped.append({"meeting_id": mid, "reason": reason})
+    return {"created_job_ids": created, "skipped": skipped}
+
+
+def list_glossary_backfill_jobs(config: dict[str, Any], *, limit: int = 50) -> list[dict[str, Any]]:
+    init_db(config)
+    limit = max(1, min(int(limit), 500))
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT j.*, m.title, m.file_name, m.status AS meeting_status "
+            "FROM glossary_backfill_jobs j LEFT JOIN meetings m ON m.id=j.meeting_id "
+            "ORDER BY j.id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    out = _rows(rows)
+    for item in out:
+        try:
+            item["stats"] = json.loads(item.get("stats_json") or "{}")
+        except Exception:
+            item["stats"] = {}
+    return out
+
+
+def claim_next_glossary_backfill_job(config: dict[str, Any]) -> dict[str, Any] | None:
+    init_db(config)
+    now = now_iso()
+    conn = connect(config)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM glossary_backfill_jobs WHERE status='queued' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        job = dict(row)
+        attempts = int(job.get("attempts") or 0) + 1
+        cur = conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='processing', attempts=?, started_at=?, updated_at=? WHERE id=? AND status='queued'",
+            (attempts, now, now, int(job["id"])),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return None
+        conn.commit()
+        job["status"] = "processing"
+        job["started_at"] = now
+        job["attempts"] = attempts
+        return job
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def finish_glossary_backfill_job(config: dict[str, Any], job_id: int, *, status: str, stats: dict[str, Any] | None = None, error: str = "") -> None:
+    init_db(config)
+    now = now_iso()
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status=?, stats_json=?, error=?, finished_at=?, updated_at=? WHERE id=?",
+            (status, json.dumps(stats or {}, ensure_ascii=False), str(error or "")[:5000], now, now, int(job_id)),
+        )
+
+
+def requeue_glossary_backfill_job(config: dict[str, Any], job_id: int, *, error: str = "", stats: dict[str, Any] | None = None) -> None:
+    init_db(config)
+    now = now_iso()
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE glossary_backfill_jobs SET status='queued', stats_json=?, error=?, finished_at=NULL, updated_at=? WHERE id=?",
+            (json.dumps(stats or {}, ensure_ascii=False), str(error or "")[:5000], now, int(job_id)),
+        )
+
+
+def get_glossary_terms_for_meeting(config: dict[str, Any], meeting_project: str | None = None) -> list[dict[str, Any]]:
+    """Enabled terms applicable to a meeting: global + matching project."""
+    init_db(config)
+    project_norm = normalize_glossary_name(meeting_project or "")
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT t.*, p.name AS project_name, p.name_norm AS project_name_norm "
+            "FROM glossary_terms t LEFT JOIN glossary_projects p ON p.id=t.project_id "
+            "WHERE t.enabled=1 AND (t.project_id IS NULL OR p.name_norm=?) "
+            "ORDER BY (t.project_id IS NULL) DESC, length(t.canonical) DESC, t.id",
+            (project_norm,),
+        ).fetchall()
+    result = _rows(rows)
+    for item in result:
+        try:
+            item["aliases"] = json.loads(item.get("aliases_json") or "[]")
+        except Exception:
+            item["aliases"] = []
+    return result

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any
 
 import requests
+
+from .config import DEFAULTS
 
 _SESSION_ID = str(uuid.uuid4())
 
@@ -40,13 +43,21 @@ def _headers(config: dict[str, Any]) -> dict[str, str]:
     return headers
 
 
+def _sanitize_provider_error(text: str, limit: int = 300) -> str:
+    t = str(text or "")
+    t = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "Bearer ***", t, flags=re.IGNORECASE)
+    t = re.sub(r"(api[_-]?key|token|password)\s*[:=]\s*[^\s,;]+", r"\1=***", t, flags=re.IGNORECASE)
+    t = t.replace("\n", " ").strip()
+    return t[:limit]
+
+
 def _post_json(url: str, payload: dict[str, Any], timeout: float, headers: dict[str, str], provider: str) -> dict[str, Any]:
     try:
         response = requests.post(url, json=payload, timeout=timeout, headers=headers)
     except requests.RequestException as exc:
         raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
     if response.status_code >= 400:
-        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {_sanitize_provider_error(response.text)}")
     try:
         data = response.json()
     except ValueError as exc:
@@ -107,7 +118,7 @@ def _post_json_get(url: str, timeout: float, headers: dict[str, str], provider: 
     except requests.RequestException as exc:
         raise LLMError(f"{provider} недоступен по адресу {url}: {exc}") from exc
     if response.status_code >= 400:
-        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {response.text[:800]}")
+        raise LLMError(f"{provider} вернул ошибку {response.status_code}: {_sanitize_provider_error(response.text)}")
     try:
         data = response.json()
     except ValueError as exc:
@@ -167,6 +178,8 @@ def ollama_chat(
         "options": {
             "temperature": 0.2,
             "num_ctx": int(config.get("llm_num_ctx", 16384)),
+            # Лимит слоёв на GPU — ограничивает пик VRAM (см. llm_num_gpu в конфиге).
+            "num_gpu": int(config.get("llm_num_gpu", DEFAULTS["llm_num_gpu"])),
         },
     }
     if json_mode:
@@ -194,14 +207,24 @@ def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> lis
             return [float(v) for v in items[0]["embedding"]]
         raise LLMError("OpenAI-compatible API не вернул эмбеддинг")
 
+    options = {
+        "num_gpu": int(config.get("llm_num_gpu", DEFAULTS.get("llm_num_gpu", 0))),
+    }
+    keep_alive = config.get("llm_keep_alive")
     try:
-        data = _post_json(_base_url(config) + "/api/embed", {"model": model, "input": text}, timeout, {}, "Ollama")
+        payload: dict[str, Any] = {"model": model, "input": text, "options": options}
+        if keep_alive is not None and str(keep_alive).strip() != "":
+            payload["keep_alive"] = keep_alive
+        data = _post_json(_base_url(config) + "/api/embed", payload, timeout, {}, "Ollama")
         embeddings = data.get("embeddings")
         if isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list):
             return [float(value) for value in embeddings[0]]
     except LLMError:
         pass
-    data = _post_json(_base_url(config) + "/api/embeddings", {"model": model, "prompt": text}, timeout, {}, "Ollama")
+    payload2: dict[str, Any] = {"model": model, "prompt": text, "options": options}
+    if keep_alive is not None and str(keep_alive).strip() != "":
+        payload2["keep_alive"] = keep_alive
+    data = _post_json(_base_url(config) + "/api/embeddings", payload2, timeout, {}, "Ollama")
     embedding = data.get("embedding")
     if not isinstance(embedding, list):
         raise LLMError("Ollama не вернул эмбеддинг")
