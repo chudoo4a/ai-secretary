@@ -333,6 +333,63 @@ def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any],
     return False
 
 
+def _terminate_process_tree(proc: Any, grace: float = 10.0) -> None:
+    """Best-effort terminate subprocess and its children (Linux/WSL)."""
+    pid = getattr(proc, "pid", None)
+    if pid is None:
+        return
+    def _children(parent_pid: int) -> list[int]:
+        out: list[int] = []
+        try:
+            import subprocess as _sp
+            res = _sp.run(["ps", "-o", "pid=", "--ppid", str(parent_pid)], capture_output=True, text=True, timeout=5)
+            for line in (res.stdout or "").splitlines():
+                v = line.strip()
+                if v.isdigit():
+                    out.append(int(v))
+        except Exception:
+            pass
+        return out
+    # terminate children first
+    for child in _children(pid):
+        for grand in _children(child):
+            try:
+                os.kill(grand, signal.SIGTERM)
+            except Exception:
+                pass
+        try:
+            os.kill(child, signal.SIGTERM)
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.join(timeout=grace)
+    except Exception:
+        pass
+    if proc.is_alive():
+        for child in _children(pid):
+            for grand in _children(child):
+                try:
+                    os.kill(grand, signal.SIGKILL)
+                except Exception:
+                    pass
+            try:
+                os.kill(child, signal.SIGKILL)
+            except Exception:
+                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.join(timeout=5)
+        except Exception:
+            pass
+
+
 def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:
     timeout = int(config.get("process_timeout_seconds", 7200))
     stage_timeout = int(config.get("process_stage_timeout_seconds", 900))
@@ -404,11 +461,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     log_metrics(config, "subprocess_last_seen", meeting_id=meeting_id, task=task, pid=proc.pid, include_torch=False)
                 except Exception:
                     pass
-                proc.terminate()
-                proc.join(timeout=10)
-                if proc.is_alive():
-                    proc.kill()
-                    proc.join(timeout=5)
+                _terminate_process_tree(proc, grace=10.0)
                 if task == "diarize":
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
@@ -423,8 +476,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
         except Exception:
             pass
         if proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=5)
+            _terminate_process_tree(proc, grace=5.0)
 
 
 def process_queue(
