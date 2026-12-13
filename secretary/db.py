@@ -393,6 +393,10 @@ def init_db(config: dict[str, Any]) -> None:
                 conn.executescript(SCHEMA)
                 conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
             else:
+                if version == 0 and has_tables:
+                    # R05: частичный bootstrap (таблицы есть, user_version=0) —
+                    # сначала создаём недостающие таблицы из актуальной схемы.
+                    conn.executescript(SCHEMA)
                 for target, migration in MIGRATIONS:
                     if version < target:
                         for stmt in [s.strip() for s in migration.split(";") if s.strip()]:
@@ -401,6 +405,10 @@ def init_db(config: dict[str, Any]) -> None:
                             except sqlite3.OperationalError as exc:
                                 msg = str(exc).lower()
                                 if "duplicate column name" in msg or "already exists" in msg:
+                                    continue
+                                # R05: при частичном bootstrap таблица могла отсутствовать;
+                                # базовая схема уже применена выше/ниже.
+                                if version == 0 and "no such table" in msg:
                                     continue
                                 raise
                         conn.execute(f"PRAGMA user_version = {int(target)}")
@@ -1930,15 +1938,19 @@ def update_glossary_project(config: dict[str, Any], project_id: int, name: str, 
                 if old_norm and old_norm != norm:
                     # Сохраняем привязку встреч к проекту по нормализованному имени.
                     # Ручные проекты (project_manual=1) не трогаем.
-                    conn.execute(
-                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND lower(trim(project))=?",
-                        (clean, now_iso(), str(old["name"] or "").strip().lower()),
-                    )
-                    # fallback для старых записей с расхождением регистра/пробелов
-                    conn.execute(
-                        "UPDATE meetings SET project=?, updated_at=? WHERE project_manual=0 AND project<>? AND trim(project)<>'' AND lower(trim(project))=?",
-                        (clean, now_iso(), clean, clean.lower()),
-                    )
+                    old_name = str(old["name"] or "")
+                    rows = conn.execute(
+                        "SELECT id, project FROM meetings WHERE project_manual=0"
+                    ).fetchall()
+                    for r in rows:
+                        p = str(r["project"] or "")
+                        if not p.strip():
+                            continue
+                        if normalize_glossary_name(p) == old_norm or p.casefold().strip() == old_name.casefold().strip():
+                            conn.execute(
+                                "UPDATE meetings SET project=?, updated_at=? WHERE id=?",
+                                (clean, now_iso(), int(r["id"])),
+                            )
             return cur.rowcount > 0
     except sqlite3.IntegrityError as exc:
         raise ValueError("Проект с таким названием уже существует") from exc

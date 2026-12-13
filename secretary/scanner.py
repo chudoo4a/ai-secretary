@@ -13,6 +13,8 @@ from .utils import fingerprint
 class FolderScanner:
     def __init__(self) -> None:
         self._states: dict[str, tuple[int, int, float]] = {}
+        # R15: кэш sha256 по (size, mtime_ns), чтобы не читать весь архив на каждом poll.
+        self._hash_cache: dict[str, tuple[int, int, str]] = {}
 
     def scan(self, config: dict[str, Any]) -> list[dict[str, Any]]:
         watch_dir = Path(config["watch_dir"]).expanduser()
@@ -72,11 +74,17 @@ class FolderScanner:
                 continue
             old_hash = str((drift["file_hash"] if drift else "") or "").strip()
             if drift:
-                try:
-                    from .utils import sha256_file as _sha
-                    cur_hash = _sha(resolved)
-                except Exception:
-                    cur_hash = ""
+                cached = self._hash_cache.get(key)
+                if cached and cached[0] == size and cached[1] == mtime_ns and cached[2]:
+                    cur_hash = cached[2]
+                else:
+                    try:
+                        from .utils import sha256_file as _sha
+                        cur_hash = _sha(resolved)
+                    except Exception:
+                        cur_hash = ""
+                    if cur_hash:
+                        self._hash_cache[key] = (size, mtime_ns, cur_hash)
                 if old_hash and cur_hash and cur_hash != old_hash:
                     self._states[key] = (size, mtime_ns, now)
                     try:

@@ -1108,12 +1108,16 @@ def process_meeting(
         transcribe_mocked = type(transcribe).__module__.startswith("unittest.mock")
         overlap_s = 0 if transcribe_mocked else CHUNK_OVERLAP_SECONDS
 
-        def _append_part_segments(part_segments: list[dict[str, Any]], offset: float, idx: int) -> None:
+        def _append_part_segments(part_segments: list[dict[str, Any]], offset: float, idx: int, is_last: bool) -> None:
             for seg in part_segments:
                 seg = dict(seg)
                 start = float(seg.get("start", 0.0)) + offset
                 end = float(seg.get("end", 0.0)) + offset
+                # R17: симметричное владение overlap-границей.
                 if idx > 0 and overlap_s > 0 and start < offset + (overlap_s / 2):
+                    continue
+                window_end = offset + CHUNK_SECONDS
+                if (not is_last) and overlap_s > 0 and start >= window_end - (overlap_s / 2):
                     continue
                 seg["start"] = start
                 seg["end"] = end
@@ -1150,7 +1154,7 @@ def process_meeting(
                 del chunk_audio
                 gc.collect()
                 log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
-                _append_part_segments(part_segments, offset, idx)
+                _append_part_segments(part_segments, offset, idx, idx == total_chunks - 1)
         else:
             device = "cpu" if force_cpu else pick_whisper_device(config)
             compute_type = str(config.get("whisper_compute_type", "auto"))
@@ -1220,7 +1224,7 @@ def process_meeting(
                     del chunk_audio
                     gc.collect()
                     log_metrics(config, "transcribe_chunk_done", meeting_id=meeting_id, chunk=idx+1, chunks=total_chunks, segments=len(part_segments), backend=used_device, include_torch=True)
-                    _append_part_segments(part_segments, offset, idx)
+                    _append_part_segments(part_segments, offset, idx, idx == total_chunks - 1)
             finally:
                 try:
                     db.kv_delete(config, whisper_inflight)

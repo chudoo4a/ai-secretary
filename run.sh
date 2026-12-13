@@ -24,9 +24,12 @@ worker_pid_valid() {
   local pid="$1"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   [ -r "/proc/$pid/cmdline" ] || return 1
-  local cmdline
+  local cmdline cwd
   cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-  [[ "$cmdline" == *worker.py* ]]
+  cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
+  [[ "$cmdline" == *worker.py* ]] || return 1
+  # N13: не трогаем чужой worker.py из другого каталога.
+  [[ "$cmdline" == *"$ROOT"* || "$cwd" == "$ROOT" ]] || return 1
 }
 
 stop_worker() {

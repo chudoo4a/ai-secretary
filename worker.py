@@ -451,8 +451,9 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
             now = time.monotonic()
             no_progress = now - last_progress
             wall = now - started
-            hard_timeout = max(timeout, int(config.get("process_hard_timeout_seconds", timeout) or timeout))
-            if no_progress > stage_timeout or wall > hard_timeout:
+            hard_timeout = int(config.get("process_hard_timeout_seconds", timeout) or timeout)
+            wall_limit = int(timeout)
+            if no_progress > stage_timeout or wall > wall_limit or wall > hard_timeout:
                 reason = "timeout_no_progress" if no_progress > stage_timeout else "timeout_wall"
                 err = f"Таймаут обработки ({reason}, {int(no_progress)}s без прогресса, {int(wall)}s всего, stage={last_stage}, {last_pct}%)."
                 logger.error("Таймаут обработки #%s: %s", meeting_id, err)
@@ -728,6 +729,8 @@ def run_forever() -> int:
         log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl(), cuda_blocked=bool(db.kv_get(config, "diarization_cuda_blocked")))
         while not stop_event.is_set():
             try:
+                config = load_config()
+                heartbeat.config = config
                 heartbeat.state["text"] = "Сканирую папку"
                 found = scanner.scan(config)
                 db.kv_set(config, "last_scan", now_iso())
@@ -740,7 +743,10 @@ def run_forever() -> int:
                     stop_event.wait(float(config.get("worker_poll_seconds", 10)))
             except Exception as exc:
                 logger.exception("Ошибка основного цикла")
-                log_metrics(config, "worker_loop_error", error=str(exc)[:500])
+                try:
+                    log_metrics(config, "worker_loop_error", error=str(exc)[:500])
+                except Exception:
+                    pass
                 stop_event.wait(10)
     finally:
         heartbeat.state["text"] = "Остановлен"
