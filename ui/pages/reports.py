@@ -12,7 +12,7 @@ from secretary.config import ROOT
 from secretary.ui_utils import clamped_int
 from secretary.utils import atomic_write_text, ensure_private_dir, format_ts, secure_chmod, slugify
 
-from .chat import REPORT_INSTRUCTIONS, context_block, search_context, source_details
+from .chat import REPORT_INSTRUCTIONS, context_block_with_chunks, search_context, source_details
 
 
 def render_reports(config: dict[str, Any]) -> None:
@@ -70,7 +70,7 @@ def render_reports(config: dict[str, Any]) -> None:
                         "Ссылайся на источники по ходу текста в формате [1], [2]. "
                         "Не добавляй отдельный раздел источников. Пиши по-русски, в Markdown."
                     )
-                    ctx = context_block(chunks, int(config.get("llm_num_ctx", 16384)) * 2)
+                    ctx, included = context_block_with_chunks(chunks, int(config.get("llm_num_ctx", 16384)) * 2)
                     status_box.write(f"4/5 · Генерация документа моделью `{config.get('llm_model')}`")
                     progress.progress(75, text="Генерация документа LLM")
                     content = llm.ollama_chat(
@@ -88,7 +88,7 @@ def render_reports(config: dict[str, Any]) -> None:
                     progress.progress(85, text="Сохранение документа")
                     sources = "\n".join(
                         f"{index}. {source_details(chunk)}"
-                        for index, chunk in enumerate(chunks, start=1)
+                        for index, chunk in enumerate(included, start=1)
                     )
                     content = content.rstrip() + f"\n\n## Источники\n{sources}\n"
                     title = f"{kind}: {topic_text}"

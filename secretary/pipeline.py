@@ -17,6 +17,7 @@ from .utils import (
     ensure_private_dir,
     format_ts,
     normalize_summary,
+    now_iso,
     parse_json_object,
     secure_chmod,
     sha256_file,
@@ -1548,6 +1549,11 @@ def diarize_meeting(
         source = Path(current["source_path"])
         if not source.exists():
             raise FileNotFoundError(f"файл не найден: {source}")
+        expected_hash = str(current.get("file_hash") or "")
+        if expected_hash:
+            actual_hash = sha256_file(source)
+            if actual_hash != expected_hash:
+                raise RuntimeError("исходный файл изменился с момента обработки; диаризация отменена")
         report("Чтение аудио для диаризации", 10)
         audio = decode_audio(source)
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
@@ -1679,7 +1685,13 @@ def diarize_meeting(
         if not segments:
             raise RuntimeError("нет сегментов для диаризации")
         # assign speakers on full segments
-        segs2 = [{"start": float(s["start_sec"]), "end": float(s["end_sec"]), "text": s["text"], "speaker": ""} for s in segments]
+        segs2 = [{
+            "start": float(s["start_sec"]),
+            "end": float(s["end_sec"]),
+            "text": s["text"],
+            "text_raw": s.get("text_raw") if s.get("text_raw") is not None else s.get("text", ""),
+            "speaker": "",
+        } for s in segments]
         label_map = assign_speakers(segs2, turns_all)
         report("Сопоставление спикеров", 75)
         auto_names: dict[str, str] = {}
@@ -1752,11 +1764,19 @@ def diarize_meeting(
         raise
     finally:
         try:
-            if diar_device == "cuda" or is_wsl():
-                db.kv_delete(config, inflight_key)
+            raw = db.kv_get(config, inflight_key)
+            if raw:
+                info = json.loads(raw)
+                if int(info.get("meeting_id") or 0) == int(meeting_id):
+                    # Удаляем собственный маркер на любой платформе/устройстве.
+                    # Жёсткий kill (SIGKILL/OOM) finally не выполнит — тогда marker
+                    # останется и worker применит safety-policy.
+                    db.kv_delete(config, inflight_key)
+            else:
+                # no marker
+                pass
         except Exception:
             pass
-        # On unexpected path, do not force-clear; worker decides.
 
 
 def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
@@ -1894,11 +1914,17 @@ def apply_glossary_to_meeting(
         result["reason"] = "справочник выключен в настройках"
         return result
 
-    rules = load_glossary_rules(config, meeting)
-    result["rules_hash"] = glossary.rules_hash(rules)
-    if not rules:
-        result["reason"] = "нет применимых терминов (общие + проект встречи)"
+    try:
+        project = str((meeting or {}).get("project") or "") or None
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника для backfill #%s", meeting_id)
+        result["reason"] = "ошибка чтения справочника"
         return result
+    rules = glossary.build_rules(terms)
+    result["rules_hash"] = glossary.rules_hash(rules)
+    # Пустой набор правил — допустим: нужно восстановить текст из text_raw,
+    # если ранее применённые термины были удалены/отключены.
 
     segments = db.get_segments(config, meeting_id)
     if not segments:
@@ -1934,7 +1960,20 @@ def apply_glossary_to_meeting(
         if str(seg.get("text") or "") != current_texts[i]
     ]
     if not changed_idx:
-        result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
+        # Текст уже соответствует правилам; но если markdown ожидался и отсутствует — восстановим.
+        md_path = str(meeting.get("markdown_path") or "")
+        if md_path and not Path(md_path).exists():
+            try:
+                write_markdown(config, meeting_id, status_override="done")
+                result["applied"] = True
+                result["reason"] = "текст уже соответствовал справочнику; markdown восстановлен"
+                return result
+            except Exception:
+                logger.exception("Не удалось восстановить markdown #%s при backfill без изменений текста", meeting_id)
+        if not rules:
+            result["reason"] = "нет применимых терминов (общие + проект встречи)"
+        else:
+            result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
         return result
     result["changed"] = True
     result["examples"] = [
@@ -1986,11 +2025,25 @@ def apply_glossary_to_meeting(
         result["reason"] = "встреча изменилась во время обработки (конкурентный доступ)"
         return result
 
+    md_ok = True
     try:
         write_markdown(config, meeting_id, status_override="done")
     except Exception:
         logger.exception("Не удалось перегенерировать markdown #%s", meeting_id)
         result["markdown_error"] = True
+        md_ok = False
+
+    if not md_ok:
+        # Текст в БД уже обновлён; markdown нужно дописать повтором.
+        try:
+            with db.connect(config) as _conn:
+                _conn.execute("UPDATE meetings SET error=?, updated_at=? WHERE id=?",
+                              ("Markdown не обновлён после применения справочника; нужен повтор", db.now_iso(), meeting_id))
+        except Exception:
+            pass
+        result["reason"] = "текст обновлён, но не удалось записать Markdown (будет повтор)"
+        result["applied"] = False
+        return result
 
     result["applied"] = True
     result["needs_resummary"] = bool(rebuild_summary)

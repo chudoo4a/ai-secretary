@@ -6,7 +6,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from secretary import db
+from secretary import db, llm
 from secretary.config import ConfigError, save_config
 from secretary.ui_utils import clamped_int, module_present
 from secretary.utils import hash_password
@@ -343,7 +343,9 @@ def render_settings(config: dict[str, Any]) -> None:
                     updates["hf_token"] = ""
                 elif hf_token.strip():
                     updates["hf_token"] = hf_token.strip()
-                if clear_llm_api_key:
+                endpoint_changed = (str(config.get("ollama_url") or "").rstrip("/") != ollama_url.strip().rstrip("/"))
+                if clear_llm_api_key or (endpoint_changed and not llm_api_key.strip()):
+                    # Не переносим старый API key на другой endpoint (P0/R01).
                     updates["llm_api_key"] = ""
                 elif llm_api_key.strip():
                     updates["llm_api_key"] = llm_api_key.strip()

@@ -29,8 +29,11 @@ def secure_chmod(path: Path, mode: int) -> None:
 
 def ensure_private_dir(path: Path, mode: int = 0o700) -> Path:
     directory = Path(path).expanduser()
+    existed = directory.exists()
     directory.mkdir(parents=True, exist_ok=True)
-    secure_chmod(directory, mode)
+    # Не менять права существующих каталогов (могут быть общими/настроенными вручную).
+    if not existed:
+        secure_chmod(directory, mode)
     return directory
 
 

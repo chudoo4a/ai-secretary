@@ -340,7 +340,9 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
             backup = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak")
             previous = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(previous, dict):
-                for key in ("ui_password", "hf_token", "llm_api_key"):
+                # Секреты не дублируем в backup; hash пароля UI сохраняем, чтобы
+                # восстановление backup не отключало защиту.
+                for key in ("hf_token", "llm_api_key"):
                     previous[key] = ""
             atomic_write_text(
                 backup,

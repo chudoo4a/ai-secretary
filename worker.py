@@ -230,28 +230,55 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
         except Exception:
             info = {"raw": inflight_raw}
         mid = info.get("meeting_id")
-        logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
-        log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source)
-        db.kv_set(config, "diarization_cuda_blocked", now_iso())
+        device = str((info or {}).get("device") or "").lower()
+        # CPU-only inflight (native Linux CPU diarization) must not disable CUDA.
+        # cpu_fallback means CUDA already failed earlier -> keep CUDA blocked.
+        cuda_related = device not in {"cpu"}
+        if cuda_related:
+            logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
+        else:
+            logger.warning("Обнаружен незавершённый CPU-diarization inflight=%s; CUDA block не включаю", info)
+        log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source, cuda_related=cuda_related)
+        if cuda_related:
+            db.kv_set(config, "diarization_cuda_blocked", now_iso())
         db.kv_delete(config, "diarization_gpu_inflight")
-        msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
-        with db.connect(config) as conn:
-            if mid is not None:
-                try:
-                    conn.execute(
-                        "UPDATE meetings SET needs_diarization=0, "
-                        "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
-                        "error=?, updated_at=? WHERE id=?",
-                        (msg[:5000], now_iso(), int(mid)),
-                    )
-                except Exception:
-                    pass
-            conn.execute(
-                "UPDATE meetings SET needs_diarization=0, "
-                "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
-                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
-                (msg[:5000], now_iso()),
-            )
+        if cuda_related:
+            msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
+            with db.connect(config) as conn:
+                if mid is not None:
+                    try:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=0, "
+                            "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                            "error=?, updated_at=? WHERE id=?",
+                            (msg[:5000], now_iso(), int(mid)),
+                        )
+                    except Exception:
+                        pass
+                conn.execute(
+                    "UPDATE meetings SET needs_diarization=0, "
+                    "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                    "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                    (msg[:5000], now_iso()),
+                )
+        else:
+            # CPU inflight: requeue diarization without blocking CUDA.
+            msg = "Диаризация CPU прервана при предыдущем запуске. Требуется повторный запуск."
+            with db.connect(config) as conn:
+                if mid is not None:
+                    try:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=1, diarization_token='', "
+                            "error=?, updated_at=? WHERE id=? AND status='done'",
+                            (msg[:5000], now_iso(), int(mid)),
+                        )
+                    except Exception:
+                        pass
+                conn.execute(
+                    "UPDATE meetings SET needs_diarization=1, diarization_token='', "
+                    "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                    (msg[:5000], now_iso()),
+                )
     # Whisper CUDA safety (default mitigation): if process was inflight on CUDA in WSL, block whisper CUDA.
     winflight_raw = db.kv_get(config, "whisper_gpu_inflight")
     if winflight_raw:

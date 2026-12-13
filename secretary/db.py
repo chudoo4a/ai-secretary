@@ -439,7 +439,8 @@ def task_token_matches(config: dict[str, Any], meeting_id: int, task: str, token
     if row is None:
         return False
     cur = str(row["tok"] or "")
-    return (not cur) or cur == str(token)
+    # Exact match only: empty DB token means no active owner, stale writer must not write.
+    return cur == str(token)
 
 
 def _log_stale_task(config: dict[str, Any], meeting_id: int, task: str, token: str | None, action: str) -> None:
@@ -730,7 +731,7 @@ def replace_meeting_artifacts(
         vals_guard: list[Any] = [meeting_id]
         if task_token:
             col = _task_token_col(task)
-            where += f" AND ({col}=? OR {col}='')"
+            where += f" AND {col}=?"
             vals_guard.append(task_token)
         if expected_updated_at is not None:
             # Optimistic lock: строка не должна меняться между чтением и записью
@@ -798,7 +799,7 @@ def replace_meeting_artifacts(
         where_upd = "id=?"
         if task_token:
             col = _task_token_col(task)
-            where_upd += f" AND ({col}=? OR {col}='')"
+            where_upd += f" AND {col}=?"
             vals.append(task_token)
         if expected_updated_at is not None:
             where_upd += " AND updated_at=?"
@@ -864,7 +865,7 @@ def save_summary(
         ]
         if task_token:
             col = _task_token_col(task)
-            where += f" AND ({col}=? OR {col}='')"
+            where += f" AND {col}=?"
             vals.append(task_token)
         cur = conn.execute(
             "UPDATE meetings SET summary=?, decisions=?, tasks=?, participants=?, participants_llm=?, "
@@ -892,7 +893,7 @@ def finish_meeting(
         where = "id=? AND status IN ('processing', 'done')"
         vals: list[Any] = [markdown_path, error, now_iso(), now_iso(), meeting_id]
         if task_token:
-            where += " AND (processing_token=? OR processing_token='')"
+            where += " AND processing_token=?"
             vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='done', markdown_path=?, error=?, finished_at=?, "
@@ -910,7 +911,7 @@ def mark_duplicate(config: dict[str, Any], meeting_id: int, message: str, task_t
         where = "id=? AND status='processing'"
         vals: list[Any] = [message, now_iso(), now_iso(), meeting_id]
         if task_token:
-            where += " AND (processing_token=? OR processing_token='')"
+            where += " AND processing_token=?"
             vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='duplicate', error=?, finished_at=?, "
@@ -928,7 +929,7 @@ def fail_meeting(config: dict[str, Any], meeting_id: int, error: str, error_type
         where = "id=? AND status='processing'"
         vals: list[Any] = [error[:5000], (error_type or "")[:120], now_iso(), now_iso(), meeting_id]
         if task_token:
-            where += " AND (processing_token=? OR processing_token='')"
+            where += " AND processing_token=?"
             vals.append(task_token)
         cursor = conn.execute(
             "UPDATE meetings SET status='error', error=?, last_error_type=?, finished_at=?, "
@@ -1016,7 +1017,7 @@ def claim_diarization(config: dict[str, Any]) -> dict[str, Any] | None:
             return None
         token = secrets.token_hex(16)
         conn.execute(
-            "UPDATE meetings SET needs_diarization=2, error=NULL, updated_at=?, diarization_token=? WHERE id=?",
+            "UPDATE meetings SET needs_diarization=2, error=NULL, updated_at=?, diarization_token=?, processing_attempts=COALESCE(processing_attempts,0)+1 WHERE id=?",
             (now_iso(), token, row["id"]),
         )
         conn.commit()
