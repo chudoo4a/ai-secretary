@@ -728,6 +728,8 @@ def run_forever() -> int:
         log_metrics(config, "worker_start", pid=os.getpid(), diarization_device=resolve_diarization_device(config), wsl=is_wsl(), cuda_blocked=bool(db.kv_get(config, "diarization_cuda_blocked")))
         while not stop_event.is_set():
             try:
+                config = load_config()
+                heartbeat.config = config
                 heartbeat.state["text"] = "Сканирую папку"
                 found = scanner.scan(config)
                 db.kv_set(config, "last_scan", now_iso())
@@ -740,7 +742,10 @@ def run_forever() -> int:
                     stop_event.wait(float(config.get("worker_poll_seconds", 10)))
             except Exception as exc:
                 logger.exception("Ошибка основного цикла")
-                log_metrics(config, "worker_loop_error", error=str(exc)[:500])
+                try:
+                    log_metrics(config, "worker_loop_error", error=str(exc)[:500])
+                except Exception:
+                    pass
                 stop_event.wait(10)
     finally:
         heartbeat.state["text"] = "Остановлен"

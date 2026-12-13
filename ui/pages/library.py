@@ -325,6 +325,11 @@ def render_library(config: dict[str, Any]) -> None:
                     expected_updated_at=meeting.get("updated_at"),
                 )
                 if ok:
+                    try:
+                        from secretary.pipeline import write_markdown
+                        write_markdown(config, meeting["id"], status_override="done")
+                    except Exception:
+                        pass
                     st.success("Метаданные сохранены")
                 else:
                     st.error("Метаданные изменились в другой задаче. Обновите страницу.")
