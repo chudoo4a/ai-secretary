@@ -65,10 +65,10 @@ def _queue_live(config: dict[str, Any]) -> None:
     meetings = db.list_meetings(
         config, statuses=["queued", "processing", "error", "duplicate"], limit=200
     )
-    done_recent = db.list_meetings(config, statuses=["done"], limit=200)
-    done_with_errors = [m for m in done_recent if m.get("error")]
-    diarization_queue = [m for m in done_recent if int(m.get("needs_diarization") or 0) in (1, 2)]
-    resummary_queue = [m for m in done_recent if int(m.get("needs_resummary") or 0) in (1, 2)]
+    # N11: фильтруем в SQL, а не после общего LIMIT по done-встречам.
+    done_with_errors = db.list_done_with_errors(config, limit=200)
+    diarization_queue = db.list_diarization_queue(config, limit=200)
+    resummary_queue = db.list_resummary_queue(config, limit=200)
     if not meetings and not done_with_errors and not diarization_queue and not resummary_queue:
         st.success("Очередь пуста, ошибок нет.")
         return

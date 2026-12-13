@@ -1087,6 +1087,33 @@ def list_meetings(
     return _rows(rows)
 
 
+def list_done_with_errors(config: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM meetings WHERE status='done' AND COALESCE(error,'')<>'' ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_diarization_queue(config: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM meetings WHERE status='done' AND needs_diarization IN (1,2) ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_resummary_queue(config: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT * FROM meetings WHERE status='done' AND needs_resummary IN (1,2) ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def list_projects(config: dict[str, Any]) -> list[str]:
     with connect(config) as conn:
         rows = conn.execute(
@@ -1095,10 +1122,15 @@ def list_projects(config: dict[str, Any]) -> list[str]:
     return [str(r["project"]) for r in rows if r["project"]]
 
 
-def find_meetings(config: dict[str, Any], query: str, limit: int = 50) -> list[dict[str, Any]]:
+def find_meetings(config: dict[str, Any], query: str, limit: int = 50, project: str | None = None) -> list[dict[str, Any]]:
     terms = _fts_terms(query)
     results: list[dict[str, Any]] = []
     seen: set[int] = set()
+    project_clause = ""
+    project_vals: list[Any] = []
+    if project is not None:
+        project_clause = " AND COALESCE(m.project,'') = ?"
+        project_vals = [project]
     if terms:
         match = " OR ".join(f'"{term}"*' for term in terms)
         with connect(config) as conn:
@@ -1106,9 +1138,9 @@ def find_meetings(config: dict[str, Any], query: str, limit: int = 50) -> list[d
                 "SELECT m.* FROM chunks_fts "
                 "JOIN chunks c ON c.id=chunks_fts.rowid "
                 "JOIN meetings m ON m.id=c.meeting_id "
-                "WHERE chunks_fts MATCH ? AND m.status='done' "
+                "WHERE chunks_fts MATCH ? AND m.status='done'" + project_clause + " "
                 "ORDER BY bm25(chunks_fts) LIMIT ?",
-                (match, max(limit * 5, 50)),
+                (match, *project_vals, max(limit * 5, 50)),
             ).fetchall()
         for row in rows:
             data = dict(row)
@@ -1121,10 +1153,15 @@ def find_meetings(config: dict[str, Any], query: str, limit: int = 50) -> list[d
     needle = query.casefold().strip()
     if needle:
         with connect(config) as conn:
+            p_clause = ""
+            p_vals: list[Any] = []
+            if project is not None:
+                p_clause = " AND COALESCE(project,'') = ?"
+                p_vals = [project]
             rows = conn.execute(
-                "SELECT * FROM meetings WHERE status='done' "
+                "SELECT * FROM meetings WHERE status='done'" + p_clause + " "
                 "ORDER BY COALESCE(meeting_date, created_at) DESC, id DESC LIMIT ?",
-                (max(limit * 10, 200),),
+                (*p_vals, max(limit * 10, 200)),
             ).fetchall()
         for row in rows:
             data = dict(row)

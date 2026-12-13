@@ -57,20 +57,29 @@ def search_context(
 ) -> list[dict[str, Any]]:
     if not query.strip():
         return db.get_chunks_for_period(config, date_from, date_to, limit=limit)
-    chunks = semantic_chunks(config, query, limit, date_from, date_to)
-    seen = {chunk["id"] for chunk in chunks}
+    # N10: объединяем lexical + semantic до финального LIMIT, чтобы точные совпадения не терялись.
     lexical = db.search_chunks(
         config, query, limit=limit, date_from=date_from, date_to=date_to
     )
-    for chunk in lexical:
-        if chunk["id"] not in seen:
-            chunks.append(chunk)
-            seen.add(chunk["id"])
+    semantic = semantic_chunks(config, query, limit, date_from, date_to)
+    chunks: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    # lexical first (точные/FTS), затем semantic, затем период как fallback
+    for chunk in [*lexical, *semantic]:
+        cid = chunk.get("id")
+        if cid in seen:
+            continue
+        chunks.append(chunk)
+        seen.add(cid)
+        if len(chunks) >= limit:
+            return chunks[:limit]
     if len(chunks) < limit:
         for chunk in db.get_chunks_for_period(config, date_from, date_to, limit=limit):
-            if chunk["id"] not in seen:
-                chunks.append(chunk)
-                seen.add(chunk["id"])
+            cid = chunk.get("id")
+            if cid in seen:
+                continue
+            chunks.append(chunk)
+            seen.add(cid)
             if len(chunks) >= limit:
                 break
     return chunks[:limit]
