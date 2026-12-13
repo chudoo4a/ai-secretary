@@ -1978,6 +1978,30 @@ def _normalize_term_payload(canonical: str, aliases: list[Any] | str | None, des
     }
 
 
+def _glossary_conflicts(conn: sqlite3.Connection, project_id: int | None, canonical: str, aliases_json: str, exclude_id: int | None = None) -> list[str]:
+    keys = {str(canonical).casefold()}
+    try:
+        keys |= {str(x).casefold() for x in json.loads(aliases_json or "[]")}
+    except Exception:
+        pass
+    if project_id is None:
+        rows = conn.execute("SELECT id, canonical, aliases_json FROM glossary_terms WHERE project_id IS NULL").fetchall()
+    else:
+        rows = conn.execute("SELECT id, canonical, aliases_json FROM glossary_terms WHERE project_id=?", (int(project_id),)).fetchall()
+    conflicts: list[str] = []
+    for r in rows:
+        if exclude_id is not None and int(r["id"]) == int(exclude_id):
+            continue
+        other = {str(r["canonical"] or "").casefold()}
+        try:
+            other |= {str(x).casefold() for x in json.loads(r["aliases_json"] or "[]")}
+        except Exception:
+            pass
+        if keys & other:
+            conflicts.append(str(r["canonical"] or ""))
+    return conflicts
+
+
 def list_glossary_terms(config: dict[str, Any], project_id: int | None = None, include_disabled: bool = True) -> list[dict[str, Any]]:
     init_db(config)
     clauses = []
@@ -2038,6 +2062,9 @@ def create_glossary_term(
             exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
             if not exists:
                 raise ValueError("Проект справочника не найден")
+        conflicts = _glossary_conflicts(conn, int(project_id) if project_id is not None else None, payload["canonical"], payload["aliases_json"])
+        if conflicts:
+            raise ValueError("Конфликт alias/названия с термином(ами): " + ", ".join(conflicts[:5]))
         cur = conn.execute(
             "INSERT INTO glossary_terms(project_id, canonical, description, aliases_json, enabled, created_at, updated_at) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -2062,6 +2089,9 @@ def update_glossary_term(
             exists = conn.execute("SELECT 1 FROM glossary_projects WHERE id=?", (int(project_id),)).fetchone()
             if not exists:
                 raise ValueError("Проект справочника не найден")
+        conflicts = _glossary_conflicts(conn, int(project_id) if project_id is not None else None, payload["canonical"], payload["aliases_json"], exclude_id=int(term_id))
+        if conflicts:
+            raise ValueError("Конфликт alias/названия с термином(ами): " + ", ".join(conflicts[:5]))
         cur = conn.execute(
             "UPDATE glossary_terms SET project_id=?, canonical=?, description=?, aliases_json=?, enabled=?, updated_at=? WHERE id=?",
             (int(project_id) if project_id is not None else None, payload["canonical"], payload["description"], payload["aliases_json"], payload["enabled"], now_iso(), int(term_id)),
