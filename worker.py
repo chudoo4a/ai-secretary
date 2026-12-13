@@ -451,8 +451,9 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
             now = time.monotonic()
             no_progress = now - last_progress
             wall = now - started
-            hard_timeout = max(timeout, int(config.get("process_hard_timeout_seconds", timeout) or timeout))
-            if no_progress > stage_timeout or wall > hard_timeout:
+            hard_timeout = int(config.get("process_hard_timeout_seconds", timeout) or timeout)
+            wall_limit = int(timeout)
+            if no_progress > stage_timeout or wall > wall_limit or wall > hard_timeout:
                 reason = "timeout_no_progress" if no_progress > stage_timeout else "timeout_wall"
                 err = f"Таймаут обработки ({reason}, {int(no_progress)}s без прогресса, {int(wall)}s всего, stage={last_stage}, {last_pct}%)."
                 logger.error("Таймаут обработки #%s: %s", meeting_id, err)

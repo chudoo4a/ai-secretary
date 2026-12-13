@@ -393,6 +393,10 @@ def init_db(config: dict[str, Any]) -> None:
                 conn.executescript(SCHEMA)
                 conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
             else:
+                if version == 0 and has_tables:
+                    # R05: частичный bootstrap (таблицы есть, user_version=0) —
+                    # сначала создаём недостающие таблицы из актуальной схемы.
+                    conn.executescript(SCHEMA)
                 for target, migration in MIGRATIONS:
                     if version < target:
                         for stmt in [s.strip() for s in migration.split(";") if s.strip()]:
@@ -401,6 +405,10 @@ def init_db(config: dict[str, Any]) -> None:
                             except sqlite3.OperationalError as exc:
                                 msg = str(exc).lower()
                                 if "duplicate column name" in msg or "already exists" in msg:
+                                    continue
+                                # R05: при частичном bootstrap таблица могла отсутствовать;
+                                # базовая схема уже применена выше/ниже.
+                                if version == 0 and "no such table" in msg:
                                     continue
                                 raise
                         conn.execute(f"PRAGMA user_version = {int(target)}")
