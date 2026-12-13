@@ -178,6 +178,19 @@ def render_settings(config: dict[str, Any]) -> None:
             value=config.get("embedding_model", ""),
             help="ID модели эмбеддингов выбранного провайдера. Пусто — отключить векторный поиск.",
         )
+        embedding_url = st.text_input(
+            "URL сервера эмбеддингов (пусто — как URL LLM)",
+            value=config.get("embedding_url", ""),
+            help="Отдельный endpoint для эмбеддингов. Для локального Ollama оставьте пустым или укажите тот же URL. Позволяет не отправлять текст встреч на внешний chat-endpoint.",
+        )
+        embedding_api_key = st.text_input(
+            "Новый API key эмбеддингов (OpenAI-compatible)",
+            value="",
+            type="password",
+            placeholder="установлен" if str(config.get("embedding_api_key") or "").strip() else "не задан",
+            help="Отдельный ключ для embedding endpoint. Пусто — не менять. Для Ollama обычно не нужен.",
+        )
+        clear_embedding_api_key = st.checkbox("Удалить сохранённый embedding API key", value=False)
         st.caption("⚠️ При внешнем провайдере расшифровки/фрагменты встреч отправляются во внешний API. Используйте это осознанно.")
         llm_num_ctx = st.number_input(
             "Контекст модели, токенов",
@@ -349,6 +362,10 @@ def render_settings(config: dict[str, Any]) -> None:
                     updates["llm_api_key"] = ""
                 elif llm_api_key.strip():
                     updates["llm_api_key"] = llm_api_key.strip()
+                if clear_embedding_api_key:
+                    updates["embedding_api_key"] = ""
+                elif embedding_api_key.strip():
+                    updates["embedding_api_key"] = embedding_api_key.strip()
                 try:
                     save_config(updates)
                 except (ConfigError, OSError) as exc:

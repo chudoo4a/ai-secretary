@@ -774,6 +774,27 @@ def auto_register_unknown_speakers(
     return created
 
 
+def embedding_meta(config: dict[str, Any]) -> dict[str, str]:
+    return {
+        "provider": str(config.get("embedding_provider") or ""),
+        "model": str(config.get("embedding_model") or ""),
+        "url": str(config.get("embedding_url") or config.get("ollama_url") or ""),
+    }
+
+
+def embeddings_compatible(config: dict[str, Any]) -> bool:
+    """Проверка, что существующие векторы совместимы с текущей embedding-моделью."""
+    raw = db.kv_get(config, "embedding_index_meta")
+    if not raw:
+        # Старые БД без метаданных: разрешаем только если модель не задана/не менялась явно.
+        return True
+    try:
+        saved = json.loads(raw)
+    except Exception:
+        return False
+    return saved == embedding_meta(config)
+
+
 def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int:
     """Считает эмбеддинги для чанков, возвращает число успешно посчитанных.
 
@@ -794,6 +815,11 @@ def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int
             break
         if (index + 1) % 20 == 0:
             logger.info("Посчитано эмбеддингов: %s", index + 1)
+    if done == len(chunks) and chunks:
+        try:
+            db.kv_set(config, "embedding_index_meta", json.dumps(embedding_meta(config), ensure_ascii=False))
+        except Exception:
+            pass
     return done
 
 
@@ -863,12 +889,12 @@ def summarize_segments(
     requested = int(config.get("summary_chunk_chars", 16000))
     parts_chunks = split_text(transcript, min(requested, part_limit))
     if len(parts_chunks) == 1:
-        notes = parts_chunks[0]
+        notes_parts = [parts_chunks[0]]
     else:
-        collected: list[str] = []
+        notes_parts = []
         for index, part in enumerate(parts_chunks, start=1):
             logger.info("Конспект: фрагмент %s из %s", index, len(parts_chunks))
-            collected.append(
+            notes_parts.append(
                 llm.ollama_chat(
                     config,
                     [
@@ -880,11 +906,44 @@ def summarize_segments(
                     ],
                 )
             )
-        notes = "\n\n".join(collected)
     notes_limit = max(2000, context_chars - len(FINAL_PROMPT) - len(meta_block) - 2200)
+    notes = "\n\n".join(notes_parts)
+    # R12: не теряем хвост — иерархически сжимаем заметки до влезания в бюджет.
+    guard = 0
+    while len(notes) > notes_limit and len(notes_parts) > 1 and guard < 6:
+        guard += 1
+        new_parts: list[str] = []
+        group = max(2, math.ceil(len(notes_parts) / 2))
+        # если частей немного, сжимаем пополам; иначе группами
+        if len(notes_parts) <= 4:
+            group = 2
+        for i in range(0, len(notes_parts), group):
+            chunk = notes_parts[i:i + group]
+            merged = "\n\n".join(chunk)
+            if len(merged) <= max(1500, notes_limit // 2) and len(notes_parts) <= 2:
+                new_parts.append(merged)
+            else:
+                new_parts.append(llm.ollama_chat(
+                    config,
+                    [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{MAP_PROMPT}\n\nКонтекст встречи:\n{meta_block or '- не указан'}\n\n"
+                                "Сожми сводные заметки ниже, сохранив все факты, решения, задачи, сроки, риски, имена и цифры. Не выдумывай.\n\n"
+                                f"{merged}"
+                            ),
+                        },
+                    ],
+                ))
+        if not new_parts or len(new_parts) >= len(notes_parts):
+            break
+        notes_parts = new_parts
+        notes = "\n\n".join(notes_parts)
     if len(notes) > notes_limit:
         logger.warning(
-            "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели",
+            "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели (после иерархического сжатия)",
             len(notes),
             notes_limit,
         )

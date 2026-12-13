@@ -48,13 +48,36 @@ def render_reports(config: dict[str, Any]) -> None:
                 period = f"{date_from.isoformat()} — {date_to.isoformat()}"
                 status_box.write(f"2/5 · Поиск релевантных фрагментов за {period}")
                 progress.progress(30, text="Поиск фрагментов в библиотеке")
-                chunks = search_context(
+                raw_chunks = search_context(
                     config,
                     topic.strip(),
-                    source_count,
+                    max(source_count * 3, source_count),
                     date_from.isoformat(),
                     date_to.isoformat(),
                 )
+                # R13: балансируем контекст по встречам, чтобы отчёт не состоял из одной встречи.
+                by_meeting: dict[Any, list[dict[str, Any]]] = {}
+                order: list[Any] = []
+                for c in raw_chunks:
+                    mid = c.get("meeting_id")
+                    if mid not in by_meeting:
+                        by_meeting[mid] = []
+                        order.append(mid)
+                    by_meeting[mid].append(c)
+                chunks = []
+                idx = 0
+                while len(chunks) < source_count and order:
+                    progressed = False
+                    for mid in order:
+                        bucket = by_meeting[mid]
+                        if idx < len(bucket):
+                            chunks.append(bucket[idx])
+                            progressed = True
+                            if len(chunks) >= source_count:
+                                break
+                    if not progressed:
+                        break
+                    idx += 1
                 status_box.write(f"Найдено фрагментов: {len(chunks)}")
                 if not chunks:
                     progress.progress(100, text="Материалы не найдены")

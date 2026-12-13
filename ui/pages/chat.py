@@ -23,6 +23,13 @@ def semantic_chunks(
         query_vector = llm.ollama_embed(config, query)
     except Exception:
         return []
+    # R20: не смешивать векторы от другой embedding-модели.
+    try:
+        from secretary.pipeline import embeddings_compatible
+        if not embeddings_compatible(config):
+            return []
+    except Exception:
+        return []
     rows = db.get_chunks_with_embeddings(
         config, limit=20000, date_from=date_from, date_to=date_to
     )
