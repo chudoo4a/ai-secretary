@@ -182,13 +182,20 @@ def render_reports(config: dict[str, Any]) -> None:
         row_l, row_r = st.columns([6, 1])
         with row_r:
             if st.button("Удалить", key=f"del_report_{rid}", use_container_width=True):
-                paths = db.delete_report(config, rid)
+                report_row = db.get_report(config, rid)
+                if report_row is None:
+                    st.warning("Отчёт уже удалён")
+                    st.rerun()
                 root = report_service.reports_root(config, ROOT)
-                errs = report_service.delete_report_files(paths, root)
-                for err in errs:
-                    st.warning(f"Не удалось удалить файл отчёта {err}")
-                st.success(f"Отчёт {rid} удалён")
-                st.rerun()
+                errs = report_service.delete_report_files(report_row, root)
+                if errs:
+                    for err in errs:
+                        st.warning(f"Не удалось удалить файл отчёта {err}")
+                    st.error("Отчёт не удалён из базы, потому что не все файлы удалось удалить.")
+                else:
+                    db.delete_report(config, rid)
+                    st.success(f"Отчёт {rid} удалён")
+                    st.rerun()
         with row_l:
             with st.expander(label, expanded=False):
                 report = db.get_report(config, rid)

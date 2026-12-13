@@ -187,6 +187,10 @@ def _meeting_process_target(config: dict[str, Any], meeting: dict[str, Any], que
     meeting_id = int(meeting.get("id") or 0)
     task = str(meeting.get("_task") or "process")
     try:
+        try:
+            os.setsid()
+        except Exception:
+            pass
         log_metrics(config, "subprocess_start", meeting_id=meeting_id, task=task, file=meeting.get("file_name"), include_torch=True)
         from secretary import pipeline
 
@@ -350,7 +354,17 @@ def _terminate_process_tree(proc: Any, grace: float = 10.0) -> None:
         except Exception:
             pass
         return out
-    # terminate children first
+
+    def _kill_group(sig: int) -> None:
+        try:
+            pgid = os.getpgid(pid)
+            if pgid > 0:
+                os.killpg(pgid, sig)
+        except Exception:
+            pass
+
+    # terminate children/group first
+    _kill_group(signal.SIGTERM)
     for child in _children(pid):
         for grand in _children(child):
             try:
@@ -370,6 +384,7 @@ def _terminate_process_tree(proc: Any, grace: float = 10.0) -> None:
     except Exception:
         pass
     if proc.is_alive():
+        _kill_group(signal.SIGKILL)
         for child in _children(pid):
             for grand in _children(child):
                 try:
@@ -388,6 +403,8 @@ def _terminate_process_tree(proc: Any, grace: float = 10.0) -> None:
             proc.join(timeout=5)
         except Exception:
             pass
+    # N07/R07: дать дочерним CUDA-процессам шанс освободить ресурсы перед retry.
+    time.sleep(1.0)
 
 
 def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:

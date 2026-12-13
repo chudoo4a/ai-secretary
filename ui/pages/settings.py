@@ -336,6 +336,7 @@ def render_settings(config: dict[str, Any]) -> None:
                     "chat_model": chat_model.strip(),
                     "embedding_model": embedding_model.strip(),
                     "embedding_provider": embedding_provider,
+                    "embedding_url": embedding_url.strip(),
                     "llm_num_ctx": int(llm_num_ctx),
                     "llm_num_gpu": int(llm_num_gpu),
                     "llm_timeout_seconds": int(llm_timeout),
@@ -357,12 +358,13 @@ def render_settings(config: dict[str, Any]) -> None:
                 elif hf_token.strip():
                     updates["hf_token"] = hf_token.strip()
                 endpoint_changed = (str(config.get("ollama_url") or "").rstrip("/") != ollama_url.strip().rstrip("/"))
+                emb_endpoint_changed = (str(config.get("embedding_url") or config.get("ollama_url") or "").rstrip("/") != (embedding_url.strip() or ollama_url.strip()).rstrip("/"))
                 if clear_llm_api_key or (endpoint_changed and not llm_api_key.strip()):
                     # Не переносим старый API key на другой endpoint (P0/R01).
                     updates["llm_api_key"] = ""
                 elif llm_api_key.strip():
                     updates["llm_api_key"] = llm_api_key.strip()
-                if clear_embedding_api_key:
+                if clear_embedding_api_key or (emb_endpoint_changed and not embedding_api_key.strip()):
                     updates["embedding_api_key"] = ""
                 elif embedding_api_key.strip():
                     updates["embedding_api_key"] = embedding_api_key.strip()
@@ -410,3 +412,19 @@ def render_settings(config: dict[str, Any]) -> None:
         "ollama pull bge-m3, и укажите её в настройках. "
         "Эмбеддинги считаются при обработке новых записей."
     )
+    st.divider()
+    st.subheader("Переиндексация эмбеддингов")
+    st.caption("Нужна после смены модели/endpoint эмбеддингов. Старые несовместимые векторы не используются в поиске.")
+    if st.button("Пересчитать эмбеддинги для готовых встреч", key="reindex_embeddings_btn"):
+        try:
+            from secretary import pipeline
+            progress = st.progress(0, text="Старт...")
+            status_box = st.empty()
+            def _cb(i, total, msg):
+                pct = int((i / max(total, 1)) * 100)
+                progress.progress(min(100, pct), text=msg)
+            stats = pipeline.reindex_embeddings(load_config(), progress_cb=_cb)
+            progress.progress(100, text="Готово")
+            status_box.success(f"Готово: встреч обработано {stats['meetings']}, чанков {stats['chunks']}, обновлено {stats['embedded']}, ошибок {stats['errors']}, пропущено {stats['skipped']}")
+        except Exception as exc:
+            st.error(f"Не удалось переиндексировать: {exc}")

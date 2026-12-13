@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     end_sec REAL NOT NULL,
     speaker TEXT,
     text TEXT NOT NULL,
-    embedding TEXT
+    embedding TEXT,
+    embedding_model TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_chunks_meeting ON chunks(meeting_id, start_sec);
@@ -225,7 +226,7 @@ CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_job
 """
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MIGRATIONS: list[tuple[int, str]] = [
     (
         4,
@@ -360,6 +361,12 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE glossary_backfill_jobs ADD COLUMN started_at TEXT;
         ALTER TABLE glossary_backfill_jobs ADD COLUMN finished_at TEXT;
         CREATE INDEX IF NOT EXISTS idx_glossary_backfill_status ON glossary_backfill_jobs(status, id);
+        """,
+    ),
+    (
+        17,
+        """
+        ALTER TABLE chunks ADD COLUMN embedding_model TEXT NOT NULL DEFAULT '';
         """,
     ),
 ]
@@ -766,7 +773,7 @@ def replace_meeting_artifacts(
             ],
         )
         conn.executemany(
-            "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO chunks(meeting_id, start_sec, end_sec, speaker, text, embedding, embedding_model) VALUES(?,?,?,?,?,?,?)",
             [
                 (
                     meeting_id,
@@ -775,6 +782,7 @@ def replace_meeting_artifacts(
                     chunk.get("speaker") or "",
                     chunk.get("text", ""),
                     chunk.get("embedding"),
+                    str(chunk.get("embedding_model") or (config.get("embedding_model") if chunk.get("embedding") else "") or ""),
                 )
                 for chunk in chunks
             ],
@@ -1398,14 +1406,47 @@ def get_chunks_for_period(
     return _rows(rows)
 
 
+def get_meeting_chunks(config: dict[str, Any], meeting_id: int) -> list[dict[str, Any]]:
+    with connect(config) as conn:
+        rows = conn.execute(
+            "SELECT id, meeting_id, start_sec, end_sec, speaker, text, embedding, embedding_model "
+            "FROM chunks WHERE meeting_id=? ORDER BY start_sec, id",
+            (int(meeting_id),),
+        ).fetchall()
+    return _rows(rows)
+
+
+def update_chunk_embedding(config: dict[str, Any], chunk_id: int, embedding: str, embedding_model: str) -> None:
+    with connect(config) as conn:
+        conn.execute(
+            "UPDATE chunks SET embedding=?, embedding_model=? WHERE id=?",
+            (embedding, str(embedding_model or ""), int(chunk_id)),
+        )
+
+
+def clear_incompatible_embeddings(config: dict[str, Any], embedding_model: str) -> int:
+    with connect(config) as conn:
+        cur = conn.execute(
+            "UPDATE chunks SET embedding=NULL, embedding_model='' WHERE embedding IS NOT NULL AND embedding<>'' AND embedding_model<>? ",
+            (str(embedding_model or ""),),
+        )
+        return cur.rowcount
+
+
 def get_chunks_with_embeddings(
     config: dict[str, Any],
     limit: int = 20000,
     date_from: str | None = None,
     date_to: str | None = None,
+    embedding_model: str | None = None,
 ) -> list[dict[str, Any]]:
     clauses = ["m.status='done'", "c.embedding IS NOT NULL", "c.embedding<>''"]
     params: list[Any] = []
+    model = embedding_model if embedding_model is not None else str(config.get("embedding_model") or "")
+    if model:
+        # R20: не смешиваем векторы от разных моделей; пустой embedding_model = legacy.
+        clauses.append("(c.embedding_model = ? OR c.embedding_model = '')")
+        params.append(model)
     if date_from:
         clauses.append("m.meeting_date >= ?")
         params.append(date_from)
@@ -1428,16 +1469,18 @@ def get_chunks_with_embeddings(
 def save_chunk_embeddings(
     config: dict[str, Any], meeting_id: int, chunks: list[dict[str, Any]]
 ) -> None:
+    model = str(config.get("embedding_model") or "")
     with connect(config) as conn:
         for chunk in chunks:
             embedding = chunk.get("embedding")
             if not embedding:
                 continue
             conn.execute(
-                "UPDATE chunks SET embedding=? WHERE meeting_id=? AND start_sec=? "
+                "UPDATE chunks SET embedding=?, embedding_model=? WHERE meeting_id=? AND start_sec=? "
                 "AND end_sec=? AND text=?",
                 (
                     embedding,
+                    model,
                     meeting_id,
                     float(chunk["start"]),
                     float(chunk["end"]),

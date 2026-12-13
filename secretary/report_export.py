@@ -83,7 +83,7 @@ def _esc(text: str) -> str:
     )
 
 
-def _register_cyrillic_font() -> tuple[str, str]:
+def _register_cyrillic_font() -> tuple[str, str, bool]:
     candidates = [
         ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans", "DejaVuSans-Bold"),
         ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "LiberationSans", "LiberationSans-Bold"),
@@ -97,17 +97,19 @@ def _register_cyrillic_font() -> tuple[str, str]:
                 pdfmetrics.registerFont(TTFont(reg_name, regular))
             if bold_name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(bold_name, bold))
-            return reg_name, bold_name
+            return reg_name, bold_name, True
         except Exception:
             continue
-    # Fallback - may not support Cyrillic, but keeps export working.
-    return "Helvetica", "Helvetica-Bold"
+    # Fallback - may not support Cyrillic.
+    return "Helvetica", "Helvetica-Bold", False
 
 
 def markdown_to_pdf_bytes(markdown: str, title: str = "Отчёт") -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=2*cm, rightMargin=2*cm, topMargin=2*cm, bottomMargin=2*cm, title=title)
-    font_regular, font_bold = _register_cyrillic_font()
+    font_regular, font_bold, unicode_ok = _register_cyrillic_font()
+    if not unicode_ok and re.search(r"[А-Яа-яЁё]", markdown or ""):
+        raise RuntimeError("PDF export: не найден Unicode-шрифт с поддержкой кириллицы (установите DejaVu/Liberation/Noto)")
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="BodyRU", parent=styles["Normal"], fontName=font_regular, fontSize=10.5, leading=14, spaceAfter=6))
     styles.add(ParagraphStyle(name="H1RU", parent=styles["Heading1"], fontName=font_bold, fontSize=16, leading=20, spaceAfter=10))

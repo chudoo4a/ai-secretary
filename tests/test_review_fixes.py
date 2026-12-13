@@ -182,6 +182,34 @@ class ReviewFixTests(unittest.TestCase):
         cur=db.get_meeting(self.cfg, mid)
         self.assertEqual(cur.get('markdown_path'), 'new.md')
 
+    def test_glossary_alias_conflict_rejected(self):
+        db.create_glossary_term(self.cfg, "SSO", aliases=["single sign-on"])
+        with self.assertRaises(ValueError):
+            db.create_glossary_term(self.cfg, "Single Sign-On", aliases=[])
+        with self.assertRaises(ValueError):
+            db.create_glossary_term(self.cfg, "Другое", aliases=["sso"])
+
+    def test_embedding_model_saved_per_chunk(self):
+        self.cfg["embedding_model"] = "test-embed"
+        src = Path(self.cfg["watch_dir"]) / "a.wav"
+        src.write_bytes(b"RIFF")
+        mid = db.insert_scanned(self.cfg, src, "fp1", 4, 1.0, "a.wav", "2026-01-01")
+        db.replace_meeting_artifacts(
+            self.cfg,
+            mid,
+            [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": "hello"}],
+            [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": "hello", "embedding": "[0.1,0.2]", "embedding_model": "test-embed"}],
+            "hello",
+        )
+        with db.connect(self.cfg) as conn:
+            conn.execute("UPDATE meetings SET status='done' WHERE id=?", (mid,))
+        chunks = db.get_meeting_chunks(self.cfg, mid)
+        self.assertEqual(chunks[0]["embedding_model"], "test-embed")
+        rows = db.get_chunks_with_embeddings(self.cfg, embedding_model="other-model")
+        self.assertEqual(rows, [])
+        rows2 = db.get_chunks_with_embeddings(self.cfg, embedding_model="test-embed")
+        self.assertEqual(len(rows2), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

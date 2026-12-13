@@ -782,6 +782,44 @@ def embedding_meta(config: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def reindex_embeddings(config: dict[str, Any], limit_meetings: int = 500, progress_cb: Any | None = None) -> dict[str, int]:
+    """R20: пересчёт эмбеддингов для чанков, у которых модель не совпадает с текущей."""
+    model = str(config.get("embedding_model") or "")
+    stats = {"meetings": 0, "chunks": 0, "embedded": 0, "skipped": 0, "errors": 0}
+    if not model:
+        return stats
+    meetings = db.list_meetings(config, statuses=["done"], limit=limit_meetings)
+    total = len(meetings)
+    for i, m in enumerate(meetings, start=1):
+        mid = int(m["id"])
+        chunks = db.get_meeting_chunks(config, mid)
+        todo = [c for c in chunks if str(c.get("embedding_model") or "") != model or not c.get("embedding")]
+        if not todo:
+            stats["skipped"] += 1
+            continue
+        stats["meetings"] += 1
+        for c in todo:
+            stats["chunks"] += 1
+            try:
+                vec = llm.ollama_embed(config, str(c.get("text") or ""))
+                db.update_chunk_embedding(config, int(c["id"]), json.dumps(vec), model)
+                stats["embedded"] += 1
+            except Exception as exc:
+                stats["errors"] += 1
+                logger.warning("reindex_embeddings meeting=%s chunk=%s: %s", mid, c.get("id"), exc)
+                if progress_cb:
+                    progress_cb(i, total, f"Ошибка: {exc}")
+                return stats
+        if progress_cb:
+            progress_cb(i, total, f"Встреча {mid}: обновлено")
+    # Помечаем метаданные как совместимые с текущей моделью.
+    try:
+        db.kv_set(config, "embedding_index_meta", json.dumps(embedding_meta(config), ensure_ascii=False))
+    except Exception:
+        pass
+    return stats
+
+
 def embeddings_compatible(config: dict[str, Any]) -> bool:
     """Проверка, что существующие векторы совместимы с текущей embedding-моделью."""
     raw = db.kv_get(config, "embedding_index_meta")
@@ -809,6 +847,7 @@ def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int
         try:
             vector = llm.ollama_embed(config, chunk["text"])
             chunk["embedding"] = json.dumps(vector)
+            chunk["embedding_model"] = str(config.get("embedding_model") or "")
             done += 1
         except Exception as exc:
             logger.warning("Эмбеддинги недоступны, индексация без векторов: %s", exc)
