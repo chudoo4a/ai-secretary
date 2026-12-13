@@ -12,7 +12,7 @@ from secretary.config import ROOT
 from secretary.ui_utils import clamped_int
 from secretary.utils import atomic_write_text, ensure_private_dir, format_ts, secure_chmod, slugify
 
-from .chat import REPORT_INSTRUCTIONS, context_block, search_context, source_details
+from .chat import REPORT_INSTRUCTIONS, context_block_with_chunks, search_context, source_details
 
 
 def render_reports(config: dict[str, Any]) -> None:
@@ -48,13 +48,36 @@ def render_reports(config: dict[str, Any]) -> None:
                 period = f"{date_from.isoformat()} — {date_to.isoformat()}"
                 status_box.write(f"2/5 · Поиск релевантных фрагментов за {period}")
                 progress.progress(30, text="Поиск фрагментов в библиотеке")
-                chunks = search_context(
+                raw_chunks = search_context(
                     config,
                     topic.strip(),
-                    source_count,
+                    max(source_count * 3, source_count),
                     date_from.isoformat(),
                     date_to.isoformat(),
                 )
+                # R13: балансируем контекст по встречам, чтобы отчёт не состоял из одной встречи.
+                by_meeting: dict[Any, list[dict[str, Any]]] = {}
+                order: list[Any] = []
+                for c in raw_chunks:
+                    mid = c.get("meeting_id")
+                    if mid not in by_meeting:
+                        by_meeting[mid] = []
+                        order.append(mid)
+                    by_meeting[mid].append(c)
+                chunks = []
+                idx = 0
+                while len(chunks) < source_count and order:
+                    progressed = False
+                    for mid in order:
+                        bucket = by_meeting[mid]
+                        if idx < len(bucket):
+                            chunks.append(bucket[idx])
+                            progressed = True
+                            if len(chunks) >= source_count:
+                                break
+                    if not progressed:
+                        break
+                    idx += 1
                 status_box.write(f"Найдено фрагментов: {len(chunks)}")
                 if not chunks:
                     progress.progress(100, text="Материалы не найдены")
@@ -70,7 +93,7 @@ def render_reports(config: dict[str, Any]) -> None:
                         "Ссылайся на источники по ходу текста в формате [1], [2]. "
                         "Не добавляй отдельный раздел источников. Пиши по-русски, в Markdown."
                     )
-                    ctx = context_block(chunks, int(config.get("llm_num_ctx", 16384)) * 2)
+                    ctx, included = context_block_with_chunks(chunks, int(config.get("llm_num_ctx", 16384)) * 2)
                     status_box.write(f"4/5 · Генерация документа моделью `{config.get('llm_model')}`")
                     progress.progress(75, text="Генерация документа LLM")
                     content = llm.ollama_chat(
@@ -88,7 +111,7 @@ def render_reports(config: dict[str, Any]) -> None:
                     progress.progress(85, text="Сохранение документа")
                     sources = "\n".join(
                         f"{index}. {source_details(chunk)}"
-                        for index, chunk in enumerate(chunks, start=1)
+                        for index, chunk in enumerate(included, start=1)
                     )
                     content = content.rstrip() + f"\n\n## Источники\n{sources}\n"
                     title = f"{kind}: {topic_text}"

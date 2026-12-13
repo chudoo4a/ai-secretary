@@ -116,6 +116,23 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(db.kv_get(self.config, "diarization_cuda_blocked"))
         self.assertIsNone(db.kv_get(self.config, "diarization_gpu_inflight"))
 
+    def test_cpu_diarization_inflight_does_not_block_cuda(self):
+        src = Path(self.config["watch_dir"]) / "cpu.wav"; src.write_bytes(b"x")
+        st = src.stat(); mid = db.insert_scanned(self.config, src, 'cpu_fp', st.st_size, st.st_mtime, 'cpu.wav', '2026-01-01')
+        with db.connect(self.config) as conn:
+            conn.execute(
+                "UPDATE meetings SET status='done', needs_diarization=2, diarization_token='tok', updated_at=? WHERE id=?",
+                (db.now_iso(), mid),
+            )
+        db.kv_set(self.config, "diarization_gpu_inflight", '{"meeting_id":%d,"device":"cpu"}' % mid)
+        worker.apply_diarization_safety(self.config, source="test")
+        self.assertIsNone(db.kv_get(self.config, "diarization_cuda_blocked"))
+        self.assertIsNone(db.kv_get(self.config, "diarization_gpu_inflight"))
+        m = db.get_meeting(self.config, mid)
+        self.assertEqual(int(m["needs_diarization"]), 1)
+        self.assertEqual((m.get("diarization_token") or ""), "")
+        self.assertIn("CPU", m.get("error") or "")
+
     def test_apply_safety_gpu_inflight_queues_resumary(self):
         src = Path(self.config["watch_dir"]) / "s.wav"; src.write_bytes(b"x")
         st = src.stat(); mid = db.insert_scanned(self.config, src, 'fps', st.st_size, st.st_mtime, 's', '2026-01-01')

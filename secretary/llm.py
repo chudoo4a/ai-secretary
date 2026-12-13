@@ -28,17 +28,33 @@ def _provider(config: dict[str, Any], purpose: str = "chat") -> str:
     return p if p in {"ollama", "openai"} else "ollama"
 
 
-def _base_url(config: dict[str, Any]) -> str:
+def _base_url(config: dict[str, Any], purpose: str = "chat") -> str:
+    if purpose == "embedding":
+        url = str(config.get("embedding_url") or "").strip()
+        if url:
+            return url.rstrip("/")
+        # Backward compat: old configs used shared ollama_url.
+        return str(config.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
     return str(config.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
 
 
-def _headers(config: dict[str, Any]) -> dict[str, str]:
+def _headers(config: dict[str, Any], purpose: str = "chat") -> dict[str, str]:
     headers = {"Content-Type": "application/json", "User-Agent": "ai-secretary/1.0"}
-    key = str(config.get("llm_api_key") or "").strip()
+    if purpose == "embedding":
+        # Для локальных Ollama-эмбеддингов ключ не нужен и не должен утекать.
+        provider = _provider(config, purpose="embedding")
+        key = str(config.get("embedding_api_key") or "").strip()
+        if provider == "ollama" and not key:
+            key = ""
+        elif not key:
+            # Явного embedding_api_key нет — не переиспользуем chat key на чужой endpoint.
+            key = ""
+    else:
+        key = str(config.get("llm_api_key") or "").strip()
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    base = _base_url(config)
-    if "opencode.ai/inference" in base:
+    base = _base_url(config, purpose=purpose)
+    if "opencode.ai/inference" in base and purpose != "embedding":
         headers["x-opencode-session"] = _SESSION_ID
     return headers
 
@@ -201,7 +217,7 @@ def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> lis
     provider = _provider(config, "embedding")
     if provider == "openai":
         payload = {"model": model, "input": text}
-        data = _post_json(_base_url(config) + "/v1/embeddings", payload, timeout, _headers(config), "OpenAI-compatible")
+        data = _post_json(_base_url(config, "embedding") + "/v1/embeddings", payload, timeout, _headers(config, "embedding"), "OpenAI-compatible")
         items = data.get("data")
         if isinstance(items, list) and items and isinstance(items[0], dict) and isinstance(items[0].get("embedding"), list):
             return [float(v) for v in items[0]["embedding"]]
@@ -215,7 +231,7 @@ def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> lis
         payload: dict[str, Any] = {"model": model, "input": text, "options": options}
         if keep_alive is not None and str(keep_alive).strip() != "":
             payload["keep_alive"] = keep_alive
-        data = _post_json(_base_url(config) + "/api/embed", payload, timeout, {}, "Ollama")
+        data = _post_json(_base_url(config, "embedding") + "/api/embed", payload, timeout, _headers(config, "embedding"), "Ollama")
         embeddings = data.get("embeddings")
         if isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list):
             return [float(value) for value in embeddings[0]]
@@ -224,7 +240,7 @@ def ollama_embed(config: dict[str, Any], text: str, timeout: float = 180) -> lis
     payload2: dict[str, Any] = {"model": model, "prompt": text, "options": options}
     if keep_alive is not None and str(keep_alive).strip() != "":
         payload2["keep_alive"] = keep_alive
-    data = _post_json(_base_url(config) + "/api/embeddings", payload2, timeout, {}, "Ollama")
+    data = _post_json(_base_url(config, "embedding") + "/api/embeddings", payload2, timeout, _headers(config, "embedding"), "Ollama")
     embedding = data.get("embedding")
     if not isinstance(embedding, list):
         raise LLMError("Ollama не вернул эмбеддинг")

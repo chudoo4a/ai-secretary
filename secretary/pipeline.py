@@ -17,6 +17,7 @@ from .utils import (
     ensure_private_dir,
     format_ts,
     normalize_summary,
+    now_iso,
     parse_json_object,
     secure_chmod,
     sha256_file,
@@ -773,6 +774,27 @@ def auto_register_unknown_speakers(
     return created
 
 
+def embedding_meta(config: dict[str, Any]) -> dict[str, str]:
+    return {
+        "provider": str(config.get("embedding_provider") or ""),
+        "model": str(config.get("embedding_model") or ""),
+        "url": str(config.get("embedding_url") or config.get("ollama_url") or ""),
+    }
+
+
+def embeddings_compatible(config: dict[str, Any]) -> bool:
+    """Проверка, что существующие векторы совместимы с текущей embedding-моделью."""
+    raw = db.kv_get(config, "embedding_index_meta")
+    if not raw:
+        # Старые БД без метаданных: разрешаем только если модель не задана/не менялась явно.
+        return True
+    try:
+        saved = json.loads(raw)
+    except Exception:
+        return False
+    return saved == embedding_meta(config)
+
+
 def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int:
     """Считает эмбеддинги для чанков, возвращает число успешно посчитанных.
 
@@ -793,6 +815,11 @@ def _add_embeddings(config: dict[str, Any], chunks: list[dict[str, Any]]) -> int
             break
         if (index + 1) % 20 == 0:
             logger.info("Посчитано эмбеддингов: %s", index + 1)
+    if done == len(chunks) and chunks:
+        try:
+            db.kv_set(config, "embedding_index_meta", json.dumps(embedding_meta(config), ensure_ascii=False))
+        except Exception:
+            pass
     return done
 
 
@@ -862,12 +889,12 @@ def summarize_segments(
     requested = int(config.get("summary_chunk_chars", 16000))
     parts_chunks = split_text(transcript, min(requested, part_limit))
     if len(parts_chunks) == 1:
-        notes = parts_chunks[0]
+        notes_parts = [parts_chunks[0]]
     else:
-        collected: list[str] = []
+        notes_parts = []
         for index, part in enumerate(parts_chunks, start=1):
             logger.info("Конспект: фрагмент %s из %s", index, len(parts_chunks))
-            collected.append(
+            notes_parts.append(
                 llm.ollama_chat(
                     config,
                     [
@@ -879,11 +906,44 @@ def summarize_segments(
                     ],
                 )
             )
-        notes = "\n\n".join(collected)
     notes_limit = max(2000, context_chars - len(FINAL_PROMPT) - len(meta_block) - 2200)
+    notes = "\n\n".join(notes_parts)
+    # R12: не теряем хвост — иерархически сжимаем заметки до влезания в бюджет.
+    guard = 0
+    while len(notes) > notes_limit and len(notes_parts) > 1 and guard < 6:
+        guard += 1
+        new_parts: list[str] = []
+        group = max(2, math.ceil(len(notes_parts) / 2))
+        # если частей немного, сжимаем пополам; иначе группами
+        if len(notes_parts) <= 4:
+            group = 2
+        for i in range(0, len(notes_parts), group):
+            chunk = notes_parts[i:i + group]
+            merged = "\n\n".join(chunk)
+            if len(merged) <= max(1500, notes_limit // 2) and len(notes_parts) <= 2:
+                new_parts.append(merged)
+            else:
+                new_parts.append(llm.ollama_chat(
+                    config,
+                    [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{MAP_PROMPT}\n\nКонтекст встречи:\n{meta_block or '- не указан'}\n\n"
+                                "Сожми сводные заметки ниже, сохранив все факты, решения, задачи, сроки, риски, имена и цифры. Не выдумывай.\n\n"
+                                f"{merged}"
+                            ),
+                        },
+                    ],
+                ))
+        if not new_parts or len(new_parts) >= len(notes_parts):
+            break
+        notes_parts = new_parts
+        notes = "\n\n".join(notes_parts)
     if len(notes) > notes_limit:
         logger.warning(
-            "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели",
+            "Конспекты фрагментов обрезаны с %s до %s символов под контекст модели (после иерархического сжатия)",
             len(notes),
             notes_limit,
         )
@@ -1548,6 +1608,11 @@ def diarize_meeting(
         source = Path(current["source_path"])
         if not source.exists():
             raise FileNotFoundError(f"файл не найден: {source}")
+        expected_hash = str(current.get("file_hash") or "")
+        if expected_hash:
+            actual_hash = sha256_file(source)
+            if actual_hash != expected_hash:
+                raise RuntimeError("исходный файл изменился с момента обработки; диаризация отменена")
         report("Чтение аудио для диаризации", 10)
         audio = decode_audio(source)
         duration = float(len(audio)) / 16000.0 if len(audio) else 0.0
@@ -1679,7 +1744,13 @@ def diarize_meeting(
         if not segments:
             raise RuntimeError("нет сегментов для диаризации")
         # assign speakers on full segments
-        segs2 = [{"start": float(s["start_sec"]), "end": float(s["end_sec"]), "text": s["text"], "speaker": ""} for s in segments]
+        segs2 = [{
+            "start": float(s["start_sec"]),
+            "end": float(s["end_sec"]),
+            "text": s["text"],
+            "text_raw": s.get("text_raw") if s.get("text_raw") is not None else s.get("text", ""),
+            "speaker": "",
+        } for s in segments]
         label_map = assign_speakers(segs2, turns_all)
         report("Сопоставление спикеров", 75)
         auto_names: dict[str, str] = {}
@@ -1752,11 +1823,19 @@ def diarize_meeting(
         raise
     finally:
         try:
-            if diar_device == "cuda" or is_wsl():
-                db.kv_delete(config, inflight_key)
+            raw = db.kv_get(config, inflight_key)
+            if raw:
+                info = json.loads(raw)
+                if int(info.get("meeting_id") or 0) == int(meeting_id):
+                    # Удаляем собственный маркер на любой платформе/устройстве.
+                    # Жёсткий kill (SIGKILL/OOM) finally не выполнит — тогда marker
+                    # останется и worker применит safety-policy.
+                    db.kv_delete(config, inflight_key)
+            else:
+                # no marker
+                pass
         except Exception:
             pass
-        # On unexpected path, do not force-clear; worker decides.
 
 
 def resummarize_meeting(config: dict[str, Any], meeting: dict[str, Any]) -> None:
@@ -1894,11 +1973,17 @@ def apply_glossary_to_meeting(
         result["reason"] = "справочник выключен в настройках"
         return result
 
-    rules = load_glossary_rules(config, meeting)
-    result["rules_hash"] = glossary.rules_hash(rules)
-    if not rules:
-        result["reason"] = "нет применимых терминов (общие + проект встречи)"
+    try:
+        project = str((meeting or {}).get("project") or "") or None
+        terms = db.get_glossary_terms_for_meeting(config, project)
+    except Exception:
+        logger.exception("Не удалось получить термины справочника для backfill #%s", meeting_id)
+        result["reason"] = "ошибка чтения справочника"
         return result
+    rules = glossary.build_rules(terms)
+    result["rules_hash"] = glossary.rules_hash(rules)
+    # Пустой набор правил — допустим: нужно восстановить текст из text_raw,
+    # если ранее применённые термины были удалены/отключены.
 
     segments = db.get_segments(config, meeting_id)
     if not segments:
@@ -1934,7 +2019,20 @@ def apply_glossary_to_meeting(
         if str(seg.get("text") or "") != current_texts[i]
     ]
     if not changed_idx:
-        result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
+        # Текст уже соответствует правилам; но если markdown ожидался и отсутствует — восстановим.
+        md_path = str(meeting.get("markdown_path") or "")
+        if md_path and not Path(md_path).exists():
+            try:
+                write_markdown(config, meeting_id, status_override="done")
+                result["applied"] = True
+                result["reason"] = "текст уже соответствовал справочнику; markdown восстановлен"
+                return result
+            except Exception:
+                logger.exception("Не удалось восстановить markdown #%s при backfill без изменений текста", meeting_id)
+        if not rules:
+            result["reason"] = "нет применимых терминов (общие + проект встречи)"
+        else:
+            result["reason"] = "совпадений не найдено" if replacements == 0 else "текст уже соответствует справочнику"
         return result
     result["changed"] = True
     result["examples"] = [
@@ -1986,11 +2084,25 @@ def apply_glossary_to_meeting(
         result["reason"] = "встреча изменилась во время обработки (конкурентный доступ)"
         return result
 
+    md_ok = True
     try:
         write_markdown(config, meeting_id, status_override="done")
     except Exception:
         logger.exception("Не удалось перегенерировать markdown #%s", meeting_id)
         result["markdown_error"] = True
+        md_ok = False
+
+    if not md_ok:
+        # Текст в БД уже обновлён; markdown нужно дописать повтором.
+        try:
+            with db.connect(config) as _conn:
+                _conn.execute("UPDATE meetings SET error=?, updated_at=? WHERE id=?",
+                              ("Markdown не обновлён после применения справочника; нужен повтор", db.now_iso(), meeting_id))
+        except Exception:
+            pass
+        result["reason"] = "текст обновлён, но не удалось записать Markdown (будет повтор)"
+        result["applied"] = False
+        return result
 
     result["applied"] = True
     result["needs_resummary"] = bool(rebuild_summary)

@@ -45,6 +45,8 @@ DEFAULTS: dict[str, Any] = {
     "chat_model": "qwen2.5:3b",
     "embedding_model": "",
     "embedding_provider": "ollama",
+    "embedding_url": "",
+    "embedding_api_key": "",
     "llm_num_ctx": 16384,
     "llm_num_gpu": 22,
     "llm_timeout_seconds": 900,
@@ -340,7 +342,9 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
             backup = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak")
             previous = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(previous, dict):
-                for key in ("ui_password", "hf_token", "llm_api_key"):
+                # Секреты не дублируем в backup; hash пароля UI сохраняем, чтобы
+                # восстановление backup не отключало защиту.
+                for key in ("hf_token", "llm_api_key", "embedding_api_key"):
                     previous[key] = ""
             atomic_write_text(
                 backup,

@@ -230,28 +230,55 @@ def apply_diarization_safety(config: dict[str, Any], source: str = "worker") -> 
         except Exception:
             info = {"raw": inflight_raw}
         mid = info.get("meeting_id")
-        logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
-        log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source)
-        db.kv_set(config, "diarization_cuda_blocked", now_iso())
+        device = str((info or {}).get("device") or "").lower()
+        # CPU-only inflight (native Linux CPU diarization) must not disable CUDA.
+        # cpu_fallback means CUDA already failed earlier -> keep CUDA blocked.
+        cuda_related = device not in {"cpu"}
+        if cuda_related:
+            logger.error("Обнаружен незавершённый GPU-diarization inflight=%s; включаю persisted CUDA block", info)
+        else:
+            logger.warning("Обнаружен незавершённый CPU-diarization inflight=%s; CUDA block не включаю", info)
+        log_metrics(config, "diarize_gpu_inflight_detected", inflight=info, pid=os.getpid(), source=source, cuda_related=cuda_related)
+        if cuda_related:
+            db.kv_set(config, "diarization_cuda_blocked", now_iso())
         db.kv_delete(config, "diarization_gpu_inflight")
-        msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
-        with db.connect(config) as conn:
-            if mid is not None:
-                try:
-                    conn.execute(
-                        "UPDATE meetings SET needs_diarization=0, "
-                        "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
-                        "error=?, updated_at=? WHERE id=?",
-                        (msg[:5000], now_iso(), int(mid)),
-                    )
-                except Exception:
-                    pass
-            conn.execute(
-                "UPDATE meetings SET needs_diarization=0, "
-                "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
-                "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
-                (msg[:5000], now_iso()),
-            )
+        if cuda_related:
+            msg = "Диаризация CUDA прервана при предыдущем запуске (возможен hang WSL/GPU). CUDA diarization заблокирована; используйте CPU."
+            with db.connect(config) as conn:
+                if mid is not None:
+                    try:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=0, "
+                            "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                            "error=?, updated_at=? WHERE id=?",
+                            (msg[:5000], now_iso(), int(mid)),
+                        )
+                    except Exception:
+                        pass
+                conn.execute(
+                    "UPDATE meetings SET needs_diarization=0, "
+                    "needs_resummary=CASE WHEN status='done' AND needs_resummary=0 THEN 1 ELSE needs_resummary END, "
+                    "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                    (msg[:5000], now_iso()),
+                )
+        else:
+            # CPU inflight: requeue diarization without blocking CUDA.
+            msg = "Диаризация CPU прервана при предыдущем запуске. Требуется повторный запуск."
+            with db.connect(config) as conn:
+                if mid is not None:
+                    try:
+                        conn.execute(
+                            "UPDATE meetings SET needs_diarization=1, diarization_token='', "
+                            "error=?, updated_at=? WHERE id=? AND status='done'",
+                            (msg[:5000], now_iso(), int(mid)),
+                        )
+                    except Exception:
+                        pass
+                conn.execute(
+                    "UPDATE meetings SET needs_diarization=1, diarization_token='', "
+                    "error=CASE WHEN COALESCE(error,'')='' THEN ? ELSE error END, updated_at=? WHERE needs_diarization=2",
+                    (msg[:5000], now_iso()),
+                )
     # Whisper CUDA safety (default mitigation): if process was inflight on CUDA in WSL, block whisper CUDA.
     winflight_raw = db.kv_get(config, "whisper_gpu_inflight")
     if winflight_raw:
@@ -304,6 +331,63 @@ def _maybe_requeue_cpu_fallback(config: dict[str, Any], meeting: dict[str, Any],
         logger.warning("Встреча #%s: diarization переведена на CPU fallback (%s): %s", meeting_id, reason, err)
         return True
     return False
+
+
+def _terminate_process_tree(proc: Any, grace: float = 10.0) -> None:
+    """Best-effort terminate subprocess and its children (Linux/WSL)."""
+    pid = getattr(proc, "pid", None)
+    if pid is None:
+        return
+    def _children(parent_pid: int) -> list[int]:
+        out: list[int] = []
+        try:
+            import subprocess as _sp
+            res = _sp.run(["ps", "-o", "pid=", "--ppid", str(parent_pid)], capture_output=True, text=True, timeout=5)
+            for line in (res.stdout or "").splitlines():
+                v = line.strip()
+                if v.isdigit():
+                    out.append(int(v))
+        except Exception:
+            pass
+        return out
+    # terminate children first
+    for child in _children(pid):
+        for grand in _children(child):
+            try:
+                os.kill(grand, signal.SIGTERM)
+            except Exception:
+                pass
+        try:
+            os.kill(child, signal.SIGTERM)
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.join(timeout=grace)
+    except Exception:
+        pass
+    if proc.is_alive():
+        for child in _children(pid):
+            for grand in _children(child):
+                try:
+                    os.kill(grand, signal.SIGKILL)
+                except Exception:
+                    pass
+            try:
+                os.kill(child, signal.SIGKILL)
+            except Exception:
+                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.join(timeout=5)
+        except Exception:
+            pass
 
 
 def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any], heartbeat: Heartbeat | None) -> None:
@@ -377,11 +461,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
                     log_metrics(config, "subprocess_last_seen", meeting_id=meeting_id, task=task, pid=proc.pid, include_torch=False)
                 except Exception:
                     pass
-                proc.terminate()
-                proc.join(timeout=10)
-                if proc.is_alive():
-                    proc.kill()
-                    proc.join(timeout=5)
+                _terminate_process_tree(proc, grace=10.0)
                 if task == "diarize":
                     if not _maybe_requeue_cpu_fallback(config, meeting, task, err, "timeout"):
                         db.fail_diarization(config, meeting_id, f"Диаризация не выполнена: {err}", token=str(meeting.get('diarization_token') or ''))
@@ -396,8 +476,7 @@ def process_meeting_with_timeout(config: dict[str, Any], meeting: dict[str, Any]
         except Exception:
             pass
         if proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=5)
+            _terminate_process_tree(proc, grace=5.0)
 
 
 def process_queue(

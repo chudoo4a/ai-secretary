@@ -162,9 +162,7 @@ def render_library(config: dict[str, Any]) -> None:
         project_arg = project_filter
 
     if query:
-        meetings = db.find_meetings(config, query, limit=200)
-        if project_arg is not None:
-            meetings = [m for m in meetings if (m.get("project") or "") == project_arg]
+        meetings = db.find_meetings(config, query, limit=200, project=project_arg)
         chunks = db.search_chunks(config, query, limit=12)
         if project_arg is not None:
             allowed = {m["id"] for m in meetings}

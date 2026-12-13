@@ -260,7 +260,10 @@ class GlossaryPipelineTests(unittest.TestCase):
         chunks = [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": text}]
         db.save_transcription(self.cfg, mid, segs, chunks, text, 10.0, "ru")
         db.save_summary(self.cfg, mid, "## S\nok", [], [], [])
-        db.finish_meeting(self.cfg, mid, str(Path(self.cfg["library_dir"]) / "m.md"))
+        md_path = Path(self.cfg["library_dir"]) / f"m_{mid}.md"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# placeholder", encoding="utf-8")
+        db.finish_meeting(self.cfg, mid, str(md_path))
         return mid
 
     def test_load_rules_respects_enabled_flag(self):
@@ -596,7 +599,10 @@ class GlossaryBackfillJobsTests(unittest.TestCase):
         segs = [{"start": 0.0, "end": 1.0, "speaker": "S1", "text": text}]
         db.save_transcription(self.cfg, mid, segs, list(segs), text, 10.0, "ru")
         db.save_summary(self.cfg, mid, "## S\nok", [], [], [])
-        db.finish_meeting(self.cfg, mid, str(Path(self.cfg["library_dir"]) / "m.md"))
+        md_path = Path(self.cfg["library_dir"]) / f"m_{mid}.md"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text("# placeholder", encoding="utf-8")
+        db.finish_meeting(self.cfg, mid, str(md_path))
         return mid
 
     def test_enqueue_claim_finish_job(self):
